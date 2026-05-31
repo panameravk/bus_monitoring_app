@@ -25,7 +25,7 @@ class MonitoringBusModel {
     this.currentPointIndex = 0,
     this.segmentProgress = 0,
     this.isForward = true,
-    this.speedMetersPerTick = 3,
+    this.speedMetersPerTick = 2,
   });
 
   int get nextPointIndex {

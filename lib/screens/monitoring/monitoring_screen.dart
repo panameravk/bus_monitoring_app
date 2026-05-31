@@ -24,6 +24,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   MonitoringBusModel? selectedBus;
 
   String searchQuery = '';
+  String selectedCategory = 'all';
   bool isFollowingBus = true;
 
   @override
@@ -52,8 +53,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   }
 
   void followSelectedBus() {
-    if (!isFollowingBus) return;
-    if (selectedBus == null) return;
+    if (!isFollowingBus || selectedBus == null) return;
 
     mapController.move(
       selectedBus!.currentPosition,
@@ -67,34 +67,57 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       isFollowingBus = true;
     });
 
-    mapController.move(
-      bus.currentPosition,
-      14.5,
+    mapController.move(bus.currentPosition, 14.5);
+  }
+
+  List<MonitoringBusModel> getFilteredBuses() {
+    final query = searchQuery.trim().toLowerCase();
+
+    return buses.where((bus) {
+      final matchesSearch = query.isEmpty ||
+          bus.busNumber.toLowerCase().contains(query) ||
+          bus.routeNumber.toLowerCase().contains(query) ||
+          bus.routeName.toLowerCase().contains(query);
+
+      final matchesCategory =
+          selectedCategory == 'all' || bus.category == selectedCategory;
+
+      return matchesSearch && matchesCategory;
+    }).toList();
+  }
+
+  void updateSelectedBusAfterFilter(List<MonitoringBusModel> filteredBuses) {
+    if (filteredBuses.isEmpty) return;
+
+    if (selectedBus == null || !filteredBuses.contains(selectedBus)) {
+      selectedBus = filteredBuses.first;
+    }
+  }
+
+  void showBusListBottomSheet(List<MonitoringBusModel> buses) {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (_) {
+        return _BusListSheet(
+          buses: buses,
+          onBusSelected: (bus) {
+            Navigator.pop(context);
+            selectBus(bus);
+          },
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    final query = searchQuery.trim().toLowerCase();
+    final filteredBuses = getFilteredBuses();
+    updateSelectedBusAfterFilter(filteredBuses);
 
-    final filteredBuses = buses.where((bus) {
-      if (query.isEmpty) return true;
-
-      return bus.busNumber.toLowerCase().contains(query) ||
-          bus.routeNumber.toLowerCase().contains(query) ||
-          bus.routeName.toLowerCase().contains(query);
-    }).toList();
-
-    final MonitoringBusModel? currentSelectedBus;
-
-    if (filteredBuses.isEmpty) {
-      currentSelectedBus = null;
-    } else if (selectedBus != null && filteredBuses.contains(selectedBus)) {
-      currentSelectedBus = selectedBus;
-    } else {
-      currentSelectedBus = filteredBuses.first;
-      selectedBus = currentSelectedBus;
-    }
+    final currentSelectedBus =
+    filteredBuses.contains(selectedBus) ? selectedBus : null;
 
     return Scaffold(
       body: Stack(
@@ -118,7 +141,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                 urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.example.bus_monitoring_app',
               ),
-
               PolylineLayer(
                 polylines: filteredBuses.map((bus) {
                   final isSelected = selectedBus == bus;
@@ -127,12 +149,11 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                     points: bus.routePoints,
                     strokeWidth: isSelected ? 7 : 4,
                     color: bus.color.withValues(
-                      alpha: isSelected ? 0.85 : 0.28,
+                      alpha: isSelected ? 0.85 : 0.25,
                     ),
                   );
                 }).toList(),
               ),
-
               MarkerLayer(
                 markers: filteredBuses.map((bus) {
                   final isSelected = selectedBus == bus;
@@ -181,9 +202,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
               child: Column(
                 children: [
-                  _TopStatusPanel(
-                    activeBusCount: filteredBuses.length,
-                  ),
+                  _TopStatusPanel(activeBusCount: filteredBuses.length),
                   const SizedBox(height: 12),
                   _SearchPanel(
                     controller: searchController,
@@ -191,6 +210,16 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                     onChanged: (value) {
                       setState(() {
                         searchQuery = value;
+                        final results = getFilteredBuses();
+
+                        if (results.isNotEmpty) {
+                          selectedBus = results.first;
+                          isFollowingBus = true;
+                          mapController.move(
+                            selectedBus!.currentPosition,
+                            14.5,
+                          );
+                        }
                       });
                     },
                     onClear: () {
@@ -200,8 +229,35 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                       });
                     },
                   ),
+                  const SizedBox(height: 12),
+                  _CategoryFilterPanel(
+                    selectedCategory: selectedCategory,
+                    onChanged: (category) {
+                      setState(() {
+                        selectedCategory = category;
+
+                        final results = getFilteredBuses();
+                        if (results.isNotEmpty) {
+                          selectedBus = results.first;
+                          isFollowingBus = true;
+                          mapController.move(
+                            selectedBus!.currentPosition,
+                            14.5,
+                          );
+                        }
+                      });
+                    },
+                  ),
                 ],
               ),
+            ),
+          ),
+
+          Positioned(
+            left: 16,
+            bottom: 240,
+            child: _BusListButton(
+              onTap: () => showBusListBottomSheet(filteredBuses),
             ),
           ),
 
@@ -285,10 +341,7 @@ class _TopStatusPanel extends StatelessWidget {
       ),
       child: Row(
         children: [
-          const Icon(
-            Icons.sensors,
-            color: Colors.blue,
-          ),
+          const Icon(Icons.sensors, color: Colors.blue),
           const SizedBox(width: 12),
           const Expanded(
             child: Text(
@@ -300,10 +353,7 @@ class _TopStatusPanel extends StatelessWidget {
             ),
           ),
           Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: 12,
-              vertical: 7,
-            ),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
               color: Colors.green.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(20),
@@ -378,6 +428,112 @@ class _SearchPanel extends StatelessWidget {
   }
 }
 
+class _CategoryFilterPanel extends StatelessWidget {
+  final String selectedCategory;
+  final ValueChanged<String> onChanged;
+
+  const _CategoryFilterPanel({
+    required this.selectedCategory,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 42,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          _CategoryChip(
+            title: 'Все',
+            value: 'all',
+            selectedCategory: selectedCategory,
+            onChanged: onChanged,
+          ),
+          _CategoryChip(
+            title: 'Обычные',
+            value: 'regular',
+            selectedCategory: selectedCategory,
+            onChanged: onChanged,
+          ),
+          _CategoryChip(
+            title: 'Пригородные',
+            value: 'suburban',
+            selectedCategory: selectedCategory,
+            onChanged: onChanged,
+          ),
+          _CategoryChip(
+            title: 'Ночные',
+            value: 'night',
+            selectedCategory: selectedCategory,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CategoryChip extends StatelessWidget {
+  final String title;
+  final String value;
+  final String selectedCategory;
+  final ValueChanged<String> onChanged;
+
+  const _CategoryChip({
+    required this.title,
+    required this.value,
+    required this.selectedCategory,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isSelected = selectedCategory == value;
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: ChoiceChip(
+        label: Text(title),
+        selected: isSelected,
+        onSelected: (_) => onChanged(value),
+        selectedColor: Colors.blue,
+        backgroundColor: Colors.white.withValues(alpha: 0.96),
+        labelStyle: TextStyle(
+          color: isSelected ? Colors.white : Colors.black87,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
+class _BusListButton extends StatelessWidget {
+  final VoidCallback onTap;
+
+  const _BusListButton({
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.white.withValues(alpha: 0.96),
+      borderRadius: BorderRadius.circular(16),
+      elevation: 4,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: const SizedBox(
+          width: 52,
+          height: 52,
+          child: Icon(Icons.list),
+        ),
+      ),
+    );
+  }
+}
+
 class _MapButtons extends StatelessWidget {
   final bool isFollowingBus;
   final VoidCallback onZoomIn;
@@ -395,15 +551,9 @@ class _MapButtons extends StatelessWidget {
   Widget build(BuildContext context) {
     return Column(
       children: [
-        _MapButton(
-          icon: Icons.add,
-          onTap: onZoomIn,
-        ),
+        _MapButton(icon: Icons.add, onTap: onZoomIn),
         const SizedBox(height: 1),
-        _MapButton(
-          icon: Icons.remove,
-          onTap: onZoomOut,
-        ),
+        _MapButton(icon: Icons.remove, onTap: onZoomOut),
         const SizedBox(height: 10),
         _MapButton(
           icon: isFollowingBus ? Icons.gps_fixed : Icons.gps_not_fixed,
@@ -454,42 +604,16 @@ class _SelectedBusPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (bus == null) {
-      return Container(
-        padding: const EdgeInsets.all(18),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.97),
-          borderRadius: BorderRadius.circular(28),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black26,
-              blurRadius: 22,
-              offset: Offset(0, 8),
-            ),
-          ],
-        ),
+      return _PanelContainer(
         child: const Text(
           'Автобус не найден',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(fontWeight: FontWeight.bold),
         ),
       );
     }
 
-    return Container(
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.97),
-        borderRadius: BorderRadius.circular(30),
-        boxShadow: const [
-          BoxShadow(
-            color: Colors.black26,
-            blurRadius: 24,
-            offset: Offset(0, 8),
-          ),
-        ],
-      ),
+    return _PanelContainer(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -552,11 +676,7 @@ class _SelectedBusPanel extends StatelessWidget {
           const SizedBox(height: 14),
           Row(
             children: [
-              const Icon(
-                Icons.location_on,
-                size: 20,
-                color: Colors.blue,
-              ),
+              const Icon(Icons.location_on, size: 20, color: Colors.blue),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
@@ -577,6 +697,33 @@ class _SelectedBusPanel extends StatelessWidget {
   }
 }
 
+class _PanelContainer extends StatelessWidget {
+  final Widget child;
+
+  const _PanelContainer({
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.97),
+        borderRadius: BorderRadius.circular(30),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black26,
+            blurRadius: 24,
+            offset: Offset(0, 8),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
 class _OnlineBadge extends StatelessWidget {
   final bool isFollowingBus;
 
@@ -587,9 +734,10 @@ class _OnlineBadge extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
+      width: 160,
       padding: const EdgeInsets.symmetric(
         horizontal: 12,
-        vertical: 7,
+        vertical: 8,
       ),
       decoration: BoxDecoration(
         color: isFollowingBus
@@ -597,14 +745,159 @@ class _OnlineBadge extends StatelessWidget {
             : Colors.orange.withValues(alpha: 0.12),
         borderRadius: BorderRadius.circular(18),
       ),
-      child: Text(
-        isFollowingBus ? 'Отслеживается' : 'Не отслеживается',
-        style: TextStyle(
-          color: isFollowingBus ? Colors.green : Colors.orange,
-          fontWeight: FontWeight.w800,
-          fontSize: 13,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            isFollowingBus
+                ? Icons.gps_fixed
+                : Icons.gps_not_fixed,
+            size: 16,
+            color: isFollowingBus
+                ? Colors.green
+                : Colors.orange,
+          ),
+          const SizedBox(width: 6),
+          Text(
+            isFollowingBus
+                ? 'Отслеживается'
+                : 'Не отслеживается',
+            style: TextStyle(
+              color: isFollowingBus
+                  ? Colors.green
+                  : Colors.orange,
+              fontWeight: FontWeight.w700,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BusListSheet extends StatelessWidget {
+  final List<MonitoringBusModel> buses;
+  final ValueChanged<MonitoringBusModel> onBusSelected;
+
+  const _BusListSheet({
+    required this.buses,
+    required this.onBusSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final regular = buses.where((bus) => bus.category == 'regular').toList();
+    final suburban = buses.where((bus) => bus.category == 'suburban').toList();
+    final night = buses.where((bus) => bus.category == 'night').toList();
+
+    return Container(
+      height: MediaQuery.of(context).size.height * 0.78,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(30),
         ),
       ),
+      child: Column(
+        children: [
+          Container(
+            width: 42,
+            height: 5,
+            margin: const EdgeInsets.only(bottom: 16),
+            decoration: BoxDecoration(
+              color: Colors.black26,
+              borderRadius: BorderRadius.circular(20),
+            ),
+          ),
+          const Text(
+            'Список автобусов',
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: ListView(
+              children: [
+                _BusCategorySection(
+                  title: 'Обычные автобусы',
+                  buses: regular,
+                  onBusSelected: onBusSelected,
+                ),
+                _BusCategorySection(
+                  title: 'Пригородные автобусы',
+                  buses: suburban,
+                  onBusSelected: onBusSelected,
+                ),
+                _BusCategorySection(
+                  title: 'Ночные автобусы',
+                  buses: night,
+                  onBusSelected: onBusSelected,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _BusCategorySection extends StatelessWidget {
+  final String title;
+  final List<MonitoringBusModel> buses;
+  final ValueChanged<MonitoringBusModel> onBusSelected;
+
+  const _BusCategorySection({
+    required this.title,
+    required this.buses,
+    required this.onBusSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (buses.isEmpty) return const SizedBox.shrink();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(top: 16, bottom: 8),
+          child: Text(
+            title,
+            style: const TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+        ),
+        ...buses.map(
+              (bus) => Card(
+            child: ListTile(
+              leading: CircleAvatar(
+                backgroundColor: bus.color,
+                child: const Icon(
+                  Icons.directions_bus,
+                  color: Colors.white,
+                ),
+              ),
+              title: Text(
+                'Автобус №${bus.busNumber}',
+                style: const TextStyle(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              subtitle: Text(
+                'Маршрут №${bus.routeNumber}\n${bus.routeName}',
+              ),
+              onTap: () => onBusSelected(bus),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

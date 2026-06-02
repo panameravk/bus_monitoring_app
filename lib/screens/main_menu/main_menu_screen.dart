@@ -1,150 +1,186 @@
 import 'package:flutter/material.dart';
 
-import '../../data/mock_data.dart';
+import '../../data/repositories/bus_repository.dart';
 import '../monitoring/monitoring_screen.dart';
 
-class MainMenuScreen extends StatelessWidget {
+class MainMenuScreen extends StatefulWidget {
   const MainMenuScreen({super.key});
 
   @override
+  State<MainMenuScreen> createState() => _MainMenuScreenState();
+}
+
+class _MainMenuScreenState extends State<MainMenuScreen> {
+  final busRepository = BusRepository();
+
+  @override
   Widget build(BuildContext context) {
-    final buses = MockData.monitoringBuses;
-
-    final totalBuses = buses.length;
-    final regularBuses = buses.where((bus) => bus.category == 'regular').length;
-    final suburbanBuses = buses.where((bus) => bus.category == 'suburban').length;
-    final nightBuses = buses.where((bus) => bus.category == 'night').length;
-
-    final workingBuses = buses
-        .where((bus) => bus.technicalStatus == 'Исправен')
-        .length;
-
-    final repairRequestBuses = buses
-        .where((bus) => bus.technicalStatus == 'В заявке на ремонт')
-        .length;
-
-    final brokenBuses = buses
-        .where((bus) => bus.technicalStatus == 'Поврежден, ждёт мастеров')
-        .length;
-
-    return Scaffold(
-      backgroundColor: const Color(0xFFF4F6F8),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
-          children: [
-            _HeaderCard(totalBuses: totalBuses),
-
-            const SizedBox(height: 18),
-
-            _OpenMapCard(
-              onTap: () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => const MonitoringScreen(),
-                  ),
-                );
-              },
+    return StreamBuilder<List<Map<String, dynamic>>>(
+      stream: busRepository.watchBuses(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Scaffold(
+            backgroundColor: Color(0xFFF4F6F8),
+            body: Center(
+              child: CircularProgressIndicator(),
             ),
+          );
+        }
 
-            const SizedBox(height: 18),
-
-            const Text(
-              'Сводка по автобусам',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w900,
-              ),
+        if (snapshot.hasError) {
+          return const Scaffold(
+            backgroundColor: Color(0xFFF4F6F8),
+            body: Center(
+              child: Text('Ошибка загрузки данных из Firebase'),
             ),
+          );
+        }
 
-            const SizedBox(height: 12),
+        final buses = snapshot.data ?? [];
 
-            Row(
+        final totalBuses = buses.length;
+
+        final regularBuses =
+            buses.where((bus) => bus['category'] == 'regular').length;
+
+        final suburbanBuses =
+            buses.where((bus) => bus['category'] == 'suburban').length;
+
+        final nightBuses =
+            buses.where((bus) => bus['category'] == 'night').length;
+
+        final workingBuses =
+            buses.where((bus) => bus['technicalStatus'] == 'Исправен').length;
+
+        final repairRequestBuses = buses
+            .where((bus) => bus['technicalStatus'] == 'В заявке на ремонт')
+            .length;
+
+        final brokenBuses = buses
+            .where((bus) =>
+        bus['technicalStatus'] == 'Поврежден, ждёт мастеров')
+            .length;
+
+        return Scaffold(
+          backgroundColor: const Color(0xFFF4F6F8),
+          body: SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
               children: [
-                Expanded(
-                  child: _StatisticCard(
-                    title: 'Городские',
-                    value: regularBuses.toString(),
-                    icon: Icons.directions_bus,
-                    color: Colors.blue,
+                _HeaderCard(totalBuses: totalBuses),
+
+                const SizedBox(height: 18),
+
+                _OpenMapCard(
+                  onTap: () {
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const MonitoringScreen(),
+                      ),
+                    );
+                  },
+                ),
+
+                const SizedBox(height: 18),
+
+                const Text(
+                  'Сводка по автобусам',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
                   ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _StatisticCard(
-                    title: 'Пригородные',
-                    value: suburbanBuses.toString(),
-                    icon: Icons.route,
-                    color: Colors.orange,
+
+                const SizedBox(height: 12),
+
+                Row(
+                  children: [
+                    Expanded(
+                      child: _StatisticCard(
+                        title: 'Городские',
+                        value: regularBuses.toString(),
+                        icon: Icons.directions_bus,
+                        color: Colors.blue,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _StatisticCard(
+                        title: 'Пригородные',
+                        value: suburbanBuses.toString(),
+                        icon: Icons.route,
+                        color: Colors.orange,
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 12),
+
+                Row(
+                  children: [
+                    Expanded(
+                      child: _StatisticCard(
+                        title: 'Ночные',
+                        value: nightBuses.toString(),
+                        icon: Icons.nightlight_round,
+                        color: Colors.deepOrange,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: _StatisticCard(
+                        title: 'Всего',
+                        value: totalBuses.toString(),
+                        icon: Icons.analytics_outlined,
+                        color: Colors.indigo,
+                      ),
+                    ),
+                  ],
+                ),
+
+                const SizedBox(height: 22),
+
+                const Text(
+                  'Техническое состояние',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
                   ),
+                ),
+
+                const SizedBox(height: 12),
+
+                _StatusCard(
+                  title: 'Исправны',
+                  value: workingBuses,
+                  color: Colors.green,
+                  icon: Icons.check_circle,
+                ),
+
+                const SizedBox(height: 10),
+
+                _StatusCard(
+                  title: 'В заявке на ремонт',
+                  value: repairRequestBuses,
+                  color: Colors.orange,
+                  icon: Icons.warning_rounded,
+                ),
+
+                const SizedBox(height: 10),
+
+                _StatusCard(
+                  title: 'Повреждены, ждут мастеров',
+                  value: brokenBuses,
+                  color: Colors.red,
+                  icon: Icons.build_circle,
                 ),
               ],
             ),
-
-            const SizedBox(height: 12),
-
-            Row(
-              children: [
-                Expanded(
-                  child: _StatisticCard(
-                    title: 'Ночные',
-                    value: nightBuses.toString(),
-                    icon: Icons.nightlight_round,
-                    color: Colors.deepOrange,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: _StatisticCard(
-                    title: 'Всего',
-                    value: totalBuses.toString(),
-                    icon: Icons.analytics_outlined,
-                    color: Colors.indigo,
-                  ),
-                ),
-              ],
-            ),
-
-            const SizedBox(height: 22),
-
-            const Text(
-              'Техническое состояние',
-              style: TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.w900,
-              ),
-            ),
-
-            const SizedBox(height: 12),
-
-            _StatusCard(
-              title: 'Исправны',
-              value: workingBuses,
-              color: Colors.green,
-              icon: Icons.check_circle,
-            ),
-
-            const SizedBox(height: 10),
-
-            _StatusCard(
-              title: 'В заявке на ремонт',
-              value: repairRequestBuses,
-              color: Colors.orange,
-              icon: Icons.warning_rounded,
-            ),
-
-            const SizedBox(height: 10),
-
-            _StatusCard(
-              title: 'Повреждены, ждут мастеров',
-              value: brokenBuses,
-              color: Colors.red,
-              icon: Icons.build_circle,
-            ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 }
@@ -193,9 +229,7 @@ class _HeaderCard extends StatelessWidget {
               size: 38,
             ),
           ),
-
           const SizedBox(width: 18),
-
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -208,9 +242,7 @@ class _HeaderCard extends StatelessWidget {
                     fontWeight: FontWeight.w900,
                   ),
                 ),
-
                 const SizedBox(height: 6),
-
                 Text(
                   'Система мониторинга транспорта',
                   style: TextStyle(
@@ -219,9 +251,7 @@ class _HeaderCard extends StatelessWidget {
                     fontWeight: FontWeight.w500,
                   ),
                 ),
-
                 const SizedBox(height: 12),
-
                 Container(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 12,
@@ -289,9 +319,7 @@ class _OpenMapCard extends StatelessWidget {
                 size: 34,
               ),
             ),
-
             const SizedBox(width: 16),
-
             const Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -315,7 +343,6 @@ class _OpenMapCard extends StatelessWidget {
                 ],
               ),
             ),
-
             Container(
               width: 42,
               height: 42,
@@ -373,9 +400,7 @@ class _StatisticCard extends StatelessWidget {
             color: color,
             size: 28,
           ),
-
           const Spacer(),
-
           Text(
             value,
             style: const TextStyle(
@@ -383,9 +408,7 @@ class _StatisticCard extends StatelessWidget {
               fontWeight: FontWeight.w900,
             ),
           ),
-
           const SizedBox(height: 2),
-
           Text(
             title,
             style: TextStyle(
@@ -443,9 +466,7 @@ class _StatusCard extends StatelessWidget {
               size: 26,
             ),
           ),
-
           const SizedBox(width: 14),
-
           Expanded(
             child: Text(
               title,
@@ -455,7 +476,6 @@ class _StatusCard extends StatelessWidget {
               ),
             ),
           ),
-
           Container(
             padding: const EdgeInsets.symmetric(
               horizontal: 13,

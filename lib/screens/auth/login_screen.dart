@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
-import '../../data/database_service.dart';
-import '../../models/app_user.dart';
 import '../main_menu/main_menu_screen.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import '../../data/repositories/auth_repository.dart';
+import '../../data/repositories/user_repository.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -13,31 +14,118 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   final emailController = TextEditingController();
   final passwordController = TextEditingController();
-  final databaseService = DatabaseService();
+  final authRepository = AuthRepository();
+  final userRepository = UserRepository();
+  bool isLoading = false;
 
-  void login() {
-    final AppUser? user = databaseService.login(
-      emailController.text.trim(),
-      passwordController.text.trim(),
-    );
+  Future<void> login() async {
+    final email = emailController.text.trim();
+    final password = passwordController.text.trim();
 
-    if (user == null) {
+    if (email.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Неверный email или пароль'),
+          content: Text('Введите email и пароль'),
         ),
       );
       return;
     }
 
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(
-        builder: (_) => const MainMenuScreen(),
-      ),
-    );
+    setState(() {
+      isLoading = true;
+    });
+
+    try {
+      final firebaseUser = await authRepository.login(
+        email: email,
+        password: password,
+      );
+
+      final profile = await userRepository.getUserProfile(firebaseUser.uid);
+
+      if (!mounted) return;
+
+      if (profile == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Профиль пользователя не найден в базе данных'),
+          ),
+        );
+        return;
+      }
+
+      final role = profile['role'];
+
+      if (role == 'dispatcher') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const MainMenuScreen(),
+          ),
+        );
+      } else if (role == 'driver') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Экран водителя будет добавлен позже'),
+          ),
+        );
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Неизвестная роль пользователя'),
+          ),
+        );
+      }
+
+      if (!mounted) return;
+
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(
+          builder: (_) => const MainMenuScreen(),
+        ),
+      );
+    } on FirebaseAuthException catch (e) {
+      String message = 'Ошибка авторизации';
+
+      if (e.code == 'user-not-found') {
+        message = 'Пользователь не найден';
+      } else if (e.code == 'wrong-password') {
+        message = 'Неверный пароль';
+      } else if (e.code == 'invalid-email') {
+        message = 'Некорректный email';
+      } else if (e.code == 'invalid-credential') {
+        message = 'Неверный email или пароль';
+      }
+
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Не удалось выполнить вход'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() {
+          isLoading = false;
+        });
+      }
+    }
   }
 
+  @override
+  void dispose() {
+    emailController.dispose();
+    passwordController.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -95,8 +183,17 @@ class _LoginScreenState extends State<LoginScreen> {
                   width: double.infinity,
                   height: 52,
                   child: ElevatedButton(
-                    onPressed: login,
-                    child: const Text('Войти'),
+                    onPressed: isLoading ? null : login,
+                    child: isLoading
+                        ? const SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                        : const Text('Войти'),
                   ),
                 ),
 

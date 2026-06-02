@@ -1,8 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../data/database_service.dart';
 import '../../models/app_user.dart';
-import '../driver/driver_home_screen.dart';
-import '../monitoring/monitoring_screen.dart';
+import '../main_menu/main_menu_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -31,22 +30,14 @@ class _LoginScreenState extends State<LoginScreen> {
       return;
     }
 
-    if (user.role == 'passenger') {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => MonitoringScreen(),
-        ),
-      );
-    } else if (user.role == 'driver') {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const MonitoringScreen(),
-        ),
-      );
-    }
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(
+        builder: (_) => const MainMenuScreen(),
+      ),
+    );
   }
+
 
   @override
   Widget build(BuildContext context) {

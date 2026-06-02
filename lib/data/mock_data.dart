@@ -10,7 +10,7 @@ import '../models/stop_model.dart';
 
 class MockData {
   static const Color regularBusColor = Colors.blue;
-  static const Color suburbanBusColor = Colors.purple;
+  static const Color suburbanBusColor = Colors.orange; // Пригородные теперь оранжевые
   static const Color nightBusColor = Colors.deepOrange;
 
   static final List<AppUser> users = [
@@ -37,6 +37,8 @@ class MockData {
       routeName: 'Наличная ул. → Новосибирская ул.',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9468, 30.2340),
         LatLng(59.9445, 30.2580),
@@ -53,6 +55,8 @@ class MockData {
       routeName: 'Автобусный парк №2 → Площадь Мужества',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0028, 30.3032),
         LatLng(60.0060, 30.3010),
@@ -78,6 +82,8 @@ class MockData {
       routeName: 'Платформа Новая Деревня → Платформа Новая Деревня',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9866, 30.2582),
         LatLng(59.9910, 30.2675),
@@ -95,6 +101,8 @@ class MockData {
       routeName: 'Автобусный парк №2 → Проспект Культуры',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0028, 30.3032),
         LatLng(60.0041, 30.2967),
@@ -122,6 +130,8 @@ class MockData {
       routeName: 'Площадь Восстания → Рабочий посёлок',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9311, 30.3609),
         LatLng(59.9340, 30.3350),
@@ -139,6 +149,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → Площадь Мужества',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0570, 30.3370),
@@ -154,6 +166,8 @@ class MockData {
       routeName: 'Лахтинский разлив → Проспект Культуры',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9970, 30.1390),
         LatLng(59.9900, 30.1900),
@@ -171,6 +185,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → Ладожская',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0480, 30.3400),
@@ -187,6 +203,8 @@ class MockData {
       routeName: 'Автобусный парк №2 → Арцеуловская аллея',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: false,
       routePoints: [
         LatLng(60.0028, 30.3032),
         LatLng(60.0000, 30.3000),
@@ -210,6 +228,8 @@ class MockData {
       routeName: 'Наличная ул. → Аптекарский остров',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: true,
       routePoints: [
         LatLng(59.9468, 30.2340),
         LatLng(59.9475, 30.2500),
@@ -226,6 +246,8 @@ class MockData {
       routeName: 'Лахтинский разлив → Улица Щербакова',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9970, 30.1390),
         LatLng(59.9900, 30.1900),
@@ -242,6 +264,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → Политехническая',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0600, 30.3600),
@@ -258,6 +282,8 @@ class MockData {
       routeName: 'Старая Деревня → Шуваловский проспект',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9890, 30.2550),
         LatLng(59.9980, 30.2450),
@@ -273,6 +299,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → АО «Климов»',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0550, 30.3300),
@@ -289,6 +317,8 @@ class MockData {
       routeName: 'Репищева улица → Комендантский проспект',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: false,
       routePoints: [
         LatLng(60.0194, 30.2769),
         LatLng(60.0140, 30.2850),
@@ -304,6 +334,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → Каменка',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0610, 30.3200),
@@ -319,6 +351,8 @@ class MockData {
       routeName: 'Улица Шаврова → Улица Жени Егоровой',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: false,
       routePoints: [
         LatLng(60.0260, 30.2450),
         LatLng(60.0320, 30.2500),
@@ -334,6 +368,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → Парнас',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0580, 30.3550),
@@ -349,6 +385,8 @@ class MockData {
       routeName: 'Пионерская → Северное кладбище',
       category: 'regular',
       color: regularBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: false,
       routePoints: [
         LatLng(59.9905, 30.2933),
         LatLng(60.0050, 30.2920),
@@ -364,6 +402,8 @@ class MockData {
       routeName: 'Проспект Просвещения → Парголово',
       category: 'suburban',
       color: suburbanBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0520, 30.3320),
         LatLng(60.0630, 30.3250),
@@ -378,6 +418,8 @@ class MockData {
       routeName: 'Станция Парголово → Платформа Песочная',
       category: 'suburban',
       color: suburbanBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: false,
       routePoints: [
         LatLng(60.1050, 30.2600),
         LatLng(60.1230, 30.2450),
@@ -392,6 +434,8 @@ class MockData {
       routeName: 'Проспект Маршала Жукова → Чернышевская',
       category: 'night',
       color: nightBusColor,
+      technicalStatus: 'Исправен',
+      isReturnDirection: true,
       routePoints: [
         LatLng(59.8320, 30.2070),
         LatLng(59.8550, 30.2500),
@@ -406,6 +450,8 @@ class MockData {
       routeName: 'Улица Жени Егоровой → Новокузнецкая улица',
       category: 'night',
       color: nightBusColor,
+      technicalStatus: 'В заявке на ремонт',
+      isReturnDirection: false,
       routePoints: [
         LatLng(60.0660, 30.3430),
         LatLng(60.0300, 30.3400),
@@ -421,6 +467,8 @@ class MockData {
       routeName: 'Ночной маршрут линии М5',
       category: 'night',
       color: nightBusColor,
+      technicalStatus: 'Поврежден, ждёт мастеров',
+      isReturnDirection: true,
       routePoints: [
         LatLng(60.0500, 30.2350),
         LatLng(60.0200, 30.2600),

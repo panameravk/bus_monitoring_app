@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import 'package:google_polyline_algorithm/google_polyline_algorithm.dart';
+import 'package:flutter/foundation.dart';
 
 class RouterService {
   // Используем HTTPS, так как HTTP блокируется Android по умолчанию
@@ -32,10 +33,10 @@ class RouterService {
               .toList();
         }
       } else {
-        print('OSRM error: ${response.statusCode} ${response.body}');
+        debugPrint('OSRM error: ${response.statusCode} ${response.body}');
       }
     } catch (e) {
-      print('Ошибка при получении маршрута: $e');
+      debugPrint('Ошибка при получении маршрута: $e');
     }
     return waypoints; // Возвращаем исходные точки в случае ошибки
   }

@@ -3,6 +3,7 @@ import '../main_menu/main_menu_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../data/repositories/user_repository.dart';
+import '../driver/driver_home_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -56,6 +57,11 @@ class _LoginScreenState extends State<LoginScreen> {
 
       final role = profile['role'];
 
+      debugPrint('LOGIN ROLE: $role');
+      debugPrint('LOGIN EMAIL: ${firebaseUser.email}');
+      debugPrint('LOGIN UID: ${firebaseUser.uid}');
+
+
       if (role == 'dispatcher') {
         Navigator.pushReplacement(
           context,
@@ -64,27 +70,20 @@ class _LoginScreenState extends State<LoginScreen> {
           ),
         );
       } else if (role == 'driver') {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Экран водителя будет добавлен позже'),
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => const DriverHomeScreen(),
           ),
         );
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Неизвестная роль пользователя'),
+          SnackBar(
+            content: Text('Неизвестная роль пользователя: $role'),
           ),
         );
       }
 
-      if (!mounted) return;
-
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(
-          builder: (_) => const MainMenuScreen(),
-        ),
-      );
     } on FirebaseAuthException catch (e) {
       String message = 'Ошибка авторизации';
 

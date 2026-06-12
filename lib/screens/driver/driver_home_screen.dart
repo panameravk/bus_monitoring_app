@@ -1,26 +1,47 @@
-import 'package:flutter/material.dart';
-import 'package:firebase_auth/firebase_auth.dart';
+import 'dart:async';
 
-import '../../data/repositories/location_repository.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+
 import '../../data/repositories/bus_repository.dart';
+import '../../data/repositories/dispatcher_request_repository.dart';
+import '../../data/repositories/location_repository.dart';
+import '../../models/app_user_profile.dart';
 import '../../models/monitoring_bus_model.dart';
+import '../../services/router_service.dart';
+import '../auth/login_screen.dart';
 
 class DriverHomeScreen extends StatefulWidget {
-  const DriverHomeScreen({super.key});
+  final AppUserProfile profile;
+
+  const DriverHomeScreen({
+    super.key,
+    required this.profile,
+  });
 
   @override
   State<DriverHomeScreen> createState() => _DriverHomeScreenState();
 }
 
 class _DriverHomeScreenState extends State<DriverHomeScreen> {
+  static const Duration _locationUpdateInterval = Duration(seconds: 2);
+
   final BusRepository busRepository = BusRepository();
   final LocationRepository locationRepository = LocationRepository();
+  final DispatcherRequestRepository dispatcherRequestRepository =
+  DispatcherRequestRepository();
+  final RouterService routerService = RouterService();
 
-  List<MonitoringBusModel> buses = [];
+  final List<MonitoringBusModel> buses = [];
+
   MonitoringBusModel? selectedBus;
+  Timer? locationTimer;
 
   bool isLoading = true;
   bool isShiftStarted = false;
+  bool isPreparingRoute = false;
+  bool isSendingLocation = false;
+  bool isSendingDispatcherRequest = false;
   String? loadError;
 
   @override
@@ -36,114 +57,276 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       if (!mounted) return;
 
       setState(() {
-        buses = loadedBuses;
+        buses
+          ..clear()
+          ..addAll(loadedBuses);
         isLoading = false;
         loadError = null;
       });
-    } catch (e) {
+    } catch (error) {
       if (!mounted) return;
 
       setState(() {
         isLoading = false;
-        loadError = e.toString();
+        loadError = error.toString();
       });
     }
   }
 
   void showBusSelector() {
-    if (buses.isEmpty) return;
+    if (buses.isEmpty || isShiftStarted) return;
 
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) {
-        return _DriverBusSelectorSheet(
-          buses: buses,
-          selectedBus: selectedBus,
-          onSelected: (bus) {
-            Navigator.pop(context);
-
-            setState(() {
-              selectedBus = bus;
-              isShiftStarted = false;
-            });
-          },
-        );
-      },
+      builder: (_) => _DriverBusSelectorSheet(
+        buses: buses,
+        selectedBus: selectedBus,
+        onSelected: (bus) {
+          Navigator.pop(context);
+          setState(() {
+            selectedBus = bus;
+          });
+        },
+      ),
     );
   }
 
   Future<void> toggleShift() async {
+    if (isShiftStarted) {
+      await stopShift();
+    } else {
+      await startShift();
+    }
+  }
+
+  Future<void> startShift() async {
     final bus = selectedBus;
+    final currentUser = FirebaseAuth.instance.currentUser;
 
     if (bus == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Сначала выберите автобус'),
-        ),
-      );
+      _showMessage('Сначала выберите автобус');
       return;
     }
 
-    final currentUser = FirebaseAuth.instance.currentUser;
 
     if (currentUser == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Пользователь не авторизован'),
-        ),
-      );
+      _showMessage('Пользователь не авторизован');
       return;
     }
 
     try {
-      if (!isShiftStarted) {
-        await locationRepository.startDriverShift(
-          busNumber: bus.busNumber,
-          routeNumber: bus.routeNumber,
-          latitude: bus.currentPosition.latitude,
-          longitude: bus.currentPosition.longitude,
-          driverId: currentUser.uid,
-        );
+      await prepareRoadRoute(bus);
 
-        if (!mounted) return;
+      await locationRepository.startDriverShift(
+        busNumber: bus.busNumber,
+        routeNumber: bus.routeNumber,
+        latitude: bus.currentPosition.latitude,
+        longitude: bus.currentPosition.longitude,
+        driverId: currentUser.uid,
+      );
 
-        setState(() {
-          isShiftStarted = true;
-        });
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Смена начата. Автобус №${bus.routeNumber}'),
-          ),
-        );
-      } else {
-        await locationRepository.stopDriverShift(
-          busNumber: bus.busNumber,
-        );
-
-        if (!mounted) return;
-
-        setState(() {
-          isShiftStarted = false;
-        });
-
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Смена завершена'),
-          ),
-        );
-      }
-    } catch (e) {
       if (!mounted) return;
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Ошибка обновления смены: $e'),
-        ),
-      );
+      setState(() {
+        isShiftStarted = true;
+      });
+
+      startLocationUpdates();
+      _showMessage('Смена начата. Автобус №${bus.routeNumber} на линии');
+    } catch (error) {
+      _showMessage(_readableError(error));
     }
+  }
+
+  Future<void> prepareRoadRoute(MonitoringBusModel bus) async {
+    if (bus.roadLoaded) return;
+
+    setState(() => isPreparingRoute = true);
+
+    try {
+      final waypoints = bus.stops.isNotEmpty
+          ? bus.stops.map((stop) => stop.position).toList()
+          : bus.routePoints;
+      final roadPoints = await routerService.getRoute(waypoints);
+
+      if (roadPoints.length > waypoints.length) {
+        bus.updateRoutePoints(roadPoints);
+      }
+
+      bus.roadLoaded = true;
+    } finally {
+      if (mounted) {
+        setState(() => isPreparingRoute = false);
+      }
+    }
+  }
+
+  void startLocationUpdates() {
+    locationTimer?.cancel();
+
+    locationTimer = Timer.periodic(
+      _locationUpdateInterval,
+          (_) {
+        unawaited(sendNextLocation());
+      },
+    );
+  }
+
+  Future<void> sendNextLocation() async {
+    final bus = selectedBus;
+    final currentUser = FirebaseAuth.instance.currentUser;
+
+    if (!isShiftStarted ||
+        isSendingLocation ||
+        bus == null ||
+        currentUser == null) {
+      return;
+    }
+
+    isSendingLocation = true;
+
+    try {
+      bus.moveSmooth();
+
+      await locationRepository.updateBusLocation(
+        busNumber: bus.busNumber,
+        routeNumber: bus.routeNumber,
+        latitude: bus.currentPosition.latitude,
+        longitude: bus.currentPosition.longitude,
+        driverId: currentUser.uid,
+      );
+
+      if (!mounted) return;
+    } catch (error) {
+      debugPrint('Ошибка передачи координат: $error');
+    } finally {
+      isSendingLocation = false;
+    }
+  }
+
+  Future<void> stopShift() async {
+    final bus = selectedBus;
+    final currentUser = FirebaseAuth.instance.currentUser;
+
+    if (bus == null || currentUser == null) return;
+
+    locationTimer?.cancel();
+    locationTimer = null;
+
+    try {
+      await locationRepository.stopDriverShift(
+        busNumber: bus.busNumber,
+        driverId: currentUser.uid,
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        isShiftStarted = false;
+      });
+
+      _showMessage('Смена завершена');
+    } catch (error) {
+      if (mounted) {
+        setState(() => isShiftStarted = true);
+        startLocationUpdates();
+      }
+      _showMessage(_readableError(error));
+    }
+  }
+
+  Future<void> sendDispatcherRequest() async {
+    final bus = selectedBus;
+
+    if (!isShiftStarted || bus == null) {
+      _showMessage('Обращение доступно только во время активной смены');
+      return;
+    }
+
+    if (isSendingDispatcherRequest) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Отправить служебное обращение?'),
+          content: Text(
+            '${widget.profile.name}\n'
+                'Автобус №${bus.routeNumber}\n'
+                'Табельный номер: ${widget.profile.employeeId}',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton.icon(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              icon: const Icon(Icons.send_rounded),
+              label: const Text('Отправить'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => isSendingDispatcherRequest = true);
+
+    try {
+      await dispatcherRequestRepository.createRequest(
+        driver: widget.profile,
+        bus: bus,
+      );
+
+      _showMessage('Служебное обращение отправлено диспетчеру');
+    } catch (error) {
+      _showMessage('Не удалось отправить служебное обращение: $error');
+    } finally {
+      if (mounted) {
+        setState(() => isSendingDispatcherRequest = false);
+      }
+    }
+  }
+
+  Future<void> logout() async {
+    if (isShiftStarted) {
+      _showMessage('Перед выходом завершите активную смену');
+      return;
+    }
+
+    await FirebaseAuth.instance.signOut();
+
+    if (!mounted) return;
+
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+          (_) => false,
+    );
+  }
+
+  String _readableError(Object error) {
+    final message = error.toString();
+    return message.startsWith('Bad state: ')
+        ? message.substring('Bad state: '.length)
+        : 'Не удалось обновить смену: $message';
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  @override
+  void dispose() {
+    locationTimer?.cancel();
+    super.dispose();
   }
 
   @override
@@ -151,9 +334,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     if (isLoading) {
       return const Scaffold(
         backgroundColor: Color(0xFFF4F6F8),
-        body: Center(
-          child: CircularProgressIndicator(),
-        ),
+        body: Center(child: CircularProgressIndicator()),
       );
     }
 
@@ -163,13 +344,31 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(
-              'Ошибка загрузки автобусов:\n$loadError',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.cloud_off_rounded, size: 46, color: Colors.red),
+                const SizedBox(height: 14),
+                Text(
+                  'Ошибка загрузки автобусов:\n$loadError',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      isLoading = true;
+                      loadError = null;
+                    });
+                    loadBuses();
+                  },
+                  child: const Text('Повторить'),
+                ),
+              ],
             ),
           ),
         ),
@@ -182,65 +381,65 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 24),
           children: [
-            const _DriverHeaderCard(),
-
-            const SizedBox(height: 18),
-
-            _DriverStatusCard(
-              selectedBus: selectedBus,
-              isShiftStarted: isShiftStarted,
+            _DriverHeaderCard(
+              profile: widget.profile,
+              onLogout: logout,
             ),
-
+            const SizedBox(height: 14),
+            _DriverProfileCard(profile: widget.profile),
             const SizedBox(height: 18),
-
             _DriverActionCard(
               icon: Icons.directions_bus_filled,
               title: 'Выбор автобуса',
               subtitle: selectedBus == null
-                  ? 'Назначьте автобус, с которого будут передаваться координаты'
+                  ? 'Выберите автобус перед началом смены'
                   : 'Выбран автобус №${selectedBus!.routeNumber}',
               color: Colors.blue,
               onTap: isShiftStarted ? null : showBusSelector,
             ),
-
             const SizedBox(height: 12),
-
             _DriverActionCard(
               icon: isShiftStarted
                   ? Icons.stop_circle_rounded
                   : Icons.play_circle_fill_rounded,
               title: isShiftStarted ? 'Завершить смену' : 'Начать смену',
-              subtitle: selectedBus == null
-                  ? 'Для начала смены необходимо выбрать автобус'
+              subtitle: isPreparingRoute
+                  ? 'Подготавливаем дорожную траекторию...'
+                  : selectedBus == null
+                  ? 'Сначала необходимо выбрать автобус'
                   : isShiftStarted
-                  ? 'Передача данных активна для автобуса №${selectedBus!.routeNumber}'
-                  : 'Начать передачу данных по выбранному автобусу',
+                  ? 'Координаты передаются диспетчеру'
+                  : 'Выпустить выбранный автобус на линию',
               color: isShiftStarted ? Colors.red : Colors.green,
-              onTap: toggleShift,
+              onTap: isPreparingRoute ? null : toggleShift,
+              trailing: isPreparingRoute
+                  ? const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.4),
+              )
+                  : null,
             ),
-
             const SizedBox(height: 12),
-
             _DriverActionCard(
-              icon: Icons.location_on_rounded,
-              title: 'Передача геолокации',
-              subtitle: isShiftStarted
-                  ? 'Координаты будут отправляться следующим этапом разработки'
-                  : 'Функция станет активной после начала смены',
-              color: Colors.green,
-              onTap: null,
-            ),
-
-            const SizedBox(height: 12),
-
-            _DriverActionCard(
-              icon: Icons.build_circle_rounded,
-              title: 'Техническое состояние',
-              subtitle: selectedBus == null
-                  ? 'Выберите автобус для просмотра состояния'
-                  : selectedBus!.technicalStatus,
-              color: _getStatusColor(selectedBus?.technicalStatus),
-              onTap: null,
+              icon: Icons.support_agent_rounded,
+              title: 'Служебное обращение',
+              subtitle: !isShiftStarted
+                  ? 'Доступно после начала смены'
+                  : isSendingDispatcherRequest
+                  ? 'Отправляем обращение...'
+                  : 'Сообщить диспетчеру о рабочей ситуации',
+              color: Colors.deepPurple,
+              onTap: isShiftStarted && !isSendingDispatcherRequest
+                  ? sendDispatcherRequest
+                  : null,
+              trailing: isSendingDispatcherRequest
+                  ? const SizedBox(
+                width: 24,
+                height: 24,
+                child: CircularProgressIndicator(strokeWidth: 2.4),
+              )
+                  : null,
             ),
           ],
         ),
@@ -248,22 +447,16 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     );
   }
 
-  Color _getStatusColor(String? status) {
-    switch (status) {
-      case 'Исправен':
-        return Colors.green;
-      case 'В заявке на ремонт':
-        return Colors.orange;
-      case 'Поврежден, ждёт мастеров':
-        return Colors.red;
-      default:
-        return Colors.orange;
-    }
-  }
 }
 
 class _DriverHeaderCard extends StatelessWidget {
-  const _DriverHeaderCard();
+  final AppUserProfile profile;
+  final VoidCallback onLogout;
+
+  const _DriverHeaderCard({
+    required this.profile,
+    required this.onLogout,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -271,17 +464,14 @@ class _DriverHeaderCard extends StatelessWidget {
       padding: const EdgeInsets.all(22),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [
-            Color(0xFF1565C0),
-            Colors.blue,
-          ],
+          colors: [Color(0xFF1565C0), Colors.blue],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(28),
         boxShadow: [
           BoxShadow(
-            color: Colors.blue.withOpacity(0.28),
+            color: Colors.blue.withValues(alpha: 0.28),
             blurRadius: 22,
             offset: const Offset(0, 10),
           ),
@@ -292,22 +482,26 @@ class _DriverHeaderCard extends StatelessWidget {
           Container(
             width: 68,
             height: 68,
+            alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.18),
+              color: Colors.white.withValues(alpha: 0.18),
               borderRadius: BorderRadius.circular(22),
             ),
-            child: const Icon(
-              Icons.person_pin_circle_rounded,
-              color: Colors.white,
-              size: 40,
+            child: Text(
+              profile.initials,
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 24,
+                fontWeight: FontWeight.w900,
+              ),
             ),
           ),
           const SizedBox(width: 18),
-          const Expanded(
+          Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
+                const Text(
                   'Кабинет водителя',
                   style: TextStyle(
                     color: Colors.white,
@@ -315,10 +509,12 @@ class _DriverHeaderCard extends StatelessWidget {
                     fontWeight: FontWeight.w900,
                   ),
                 ),
-                SizedBox(height: 6),
+                const SizedBox(height: 6),
                 Text(
-                  'Передача данных о движении автобуса',
-                  style: TextStyle(
+                  profile.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
                     color: Colors.white70,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
@@ -327,108 +523,103 @@ class _DriverHeaderCard extends StatelessWidget {
               ],
             ),
           ),
+          IconButton(
+            tooltip: 'Выйти',
+            onPressed: onLogout,
+            icon: const Icon(Icons.logout_rounded, color: Colors.white),
+          ),
         ],
       ),
     );
   }
 }
 
-class _DriverStatusCard extends StatelessWidget {
-  final MonitoringBusModel? selectedBus;
-  final bool isShiftStarted;
+class _DriverProfileCard extends StatelessWidget {
+  final AppUserProfile profile;
 
-  const _DriverStatusCard({
-    required this.selectedBus,
-    required this.isShiftStarted,
-  });
+  const _DriverProfileCard({required this.profile});
 
   @override
   Widget build(BuildContext context) {
-    final hasBus = selectedBus != null;
-
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(17),
       decoration: BoxDecoration(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
+        borderRadius: BorderRadius.circular(22),
         boxShadow: const [
           BoxShadow(
             color: Colors.black12,
-            blurRadius: 16,
-            offset: Offset(0, 6),
+            blurRadius: 12,
+            offset: Offset(0, 4),
           ),
         ],
       ),
       child: Row(
         children: [
-          Container(
-            width: 54,
-            height: 54,
-            decoration: BoxDecoration(
-              color: hasBus
-                  ? Colors.blue.withOpacity(0.12)
-                  : Colors.orange.withOpacity(0.12),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Icon(
-              hasBus
-                  ? Icons.directions_bus_filled
-                  : Icons.pending_actions_rounded,
-              color: hasBus ? Colors.blue : Colors.orange,
-              size: 30,
-            ),
-          ),
-          const SizedBox(width: 15),
+          const Icon(Icons.badge_outlined, color: Colors.blue, size: 30),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  hasBus
-                      ? 'Автобус №${selectedBus!.routeNumber}'
-                      : 'Автобус не выбран',
+                  'Табельный номер: ${profile.employeeId}',
                   style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w900,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  hasBus
-                      ? '${selectedBus!.directionTitle} • ${selectedBus!.routeName}'
-                      : 'Выберите автобус для начала смены',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.grey,
+                  profile.email,
+                  style: TextStyle(
+                    color: Colors.grey.shade600,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                if (hasBus) ...[
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isShiftStarted
-                          ? Colors.green.withOpacity(0.12)
-                          : Colors.grey.withOpacity(0.12),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: Text(
-                      isShiftStarted ? 'Смена активна' : 'Смена не начата',
-                      style: TextStyle(
-                        color: isShiftStarted ? Colors.green : Colors.grey,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w900,
+                if (profile.dispatcherPhone.trim().isNotEmpty &&
+                    profile.dispatcherPhone != 'Не указан') ...[
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      const Icon(
+                        Icons.support_agent_rounded,
+                        size: 17,
+                        color: Colors.blue,
                       ),
-                    ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          'Диспетчер: ${profile.dispatcherPhone}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: Colors.grey.shade700,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            decoration: BoxDecoration(
+              color: Colors.blue.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: const Text(
+              'Водитель',
+              style: TextStyle(
+                color: Colors.blue,
+                fontSize: 11,
+                fontWeight: FontWeight.w900,
+              ),
             ),
           ),
         ],
@@ -443,6 +634,7 @@ class _DriverActionCard extends StatelessWidget {
   final String subtitle;
   final Color color;
   final VoidCallback? onTap;
+  final Widget? trailing;
 
   const _DriverActionCard({
     required this.icon,
@@ -450,6 +642,7 @@ class _DriverActionCard extends StatelessWidget {
     required this.subtitle,
     required this.color,
     required this.onTap,
+    this.trailing,
   });
 
   @override
@@ -480,14 +673,10 @@ class _DriverActionCard extends StatelessWidget {
                 width: 54,
                 height: 54,
                 decoration: BoxDecoration(
-                  color: color.withOpacity(0.12),
+                  color: color.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(18),
                 ),
-                child: Icon(
-                  icon,
-                  color: color,
-                  size: 30,
-                ),
+                child: Icon(icon, color: color, size: 30),
               ),
               const SizedBox(width: 15),
               Expanded(
@@ -513,11 +702,12 @@ class _DriverActionCard extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(
-                Icons.chevron_right_rounded,
-                color: enabled ? Colors.grey : Colors.grey.shade300,
-                size: 28,
-              ),
+              trailing ??
+                  Icon(
+                    Icons.chevron_right_rounded,
+                    color: enabled ? Colors.grey : Colors.grey.shade300,
+                    size: 28,
+                  ),
             ],
           ),
         ),
@@ -536,19 +726,6 @@ class _DriverBusSelectorSheet extends StatelessWidget {
     required this.selectedBus,
     required this.onSelected,
   });
-
-  Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Исправен':
-        return Colors.green;
-      case 'В заявке на ремонт':
-        return Colors.orange;
-      case 'Поврежден, ждёт мастеров':
-        return Colors.red;
-      default:
-        return Colors.grey;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -575,10 +752,7 @@ class _DriverBusSelectorSheet extends StatelessWidget {
               children: [
                 Text(
                   'Выберите автобус',
-                  style: TextStyle(
-                    fontSize: 22,
-                    fontWeight: FontWeight.w900,
-                  ),
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w900),
                 ),
               ],
             ),
@@ -591,92 +765,73 @@ class _DriverBusSelectorSheet extends StatelessWidget {
               itemBuilder: (context, index) {
                 final bus = buses[index];
                 final isSelected = selectedBus?.busNumber == bus.busNumber;
-                final statusColor = _getStatusColor(bus.technicalStatus);
 
-                return InkWell(
-                  onTap: () => onSelected(bus),
-                  borderRadius: BorderRadius.circular(22),
-                  child: Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? Colors.blue.withOpacity(0.08)
-                          : Colors.white,
-                      border: Border.all(
+                return Opacity(
+                  opacity: 1,
+                  child: InkWell(
+                    onTap: () => onSelected(bus),
+                    borderRadius: BorderRadius.circular(22),
+                    child: Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
                         color: isSelected
-                            ? Colors.blue
-                            : Colors.grey.shade200,
-                        width: isSelected ? 2 : 1,
-                      ),
-                      borderRadius: BorderRadius.circular(22),
-                    ),
-                    child: Row(
-                      children: [
-                        Container(
-                          width: 52,
-                          height: 52,
-                          decoration: BoxDecoration(
-                            color: bus.color.withOpacity(0.12),
-                            borderRadius: BorderRadius.circular(17),
-                          ),
-                          child: Icon(
-                            Icons.directions_bus_filled,
-                            color: bus.color,
-                            size: 30,
-                          ),
+                            ? Colors.blue.withValues(alpha: 0.08)
+                            : Colors.white,
+                        border: Border.all(
+                          color: isSelected ? Colors.blue : Colors.grey.shade200,
+                          width: isSelected ? 2 : 1,
                         ),
-                        const SizedBox(width: 15),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Автобус №${bus.routeNumber}',
-                                style: const TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w900,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                '${bus.directionTitle} • ${bus.routeName}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: Colors.grey.shade600,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 7),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: statusColor.withOpacity(0.12),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  bus.technicalStatus,
-                                  style: TextStyle(
-                                    color: statusColor,
-                                    fontSize: 11,
+                        borderRadius: BorderRadius.circular(22),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 52,
+                            height: 52,
+                            decoration: BoxDecoration(
+                              color: bus.color.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(17),
+                            ),
+                            child: Icon(
+                              Icons.directions_bus_filled,
+                              color: bus.color,
+                              size: 30,
+                            ),
+                          ),
+                          const SizedBox(width: 15),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  'Автобус №${bus.routeNumber}',
+                                  style: const TextStyle(
+                                    fontSize: 16,
                                     fontWeight: FontWeight.w900,
                                   ),
                                 ),
-                              ),
-                            ],
+                                const SizedBox(height: 3),
+                                Text(
+                                  '${bus.directionTitle} • ${bus.routeName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.grey.shade600,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
-                        ),
-                        Icon(
-                          isSelected
-                              ? Icons.check_circle
-                              : Icons.chevron_right_rounded,
-                          color: isSelected ? Colors.blue : Colors.grey,
-                        ),
-                      ],
+                          Icon(
+                            isSelected
+                                ? Icons.check_circle
+                                : Icons.chevron_right_rounded,
+                            color: isSelected ? Colors.blue : Colors.grey,
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 );
@@ -687,4 +842,5 @@ class _DriverBusSelectorSheet extends StatelessWidget {
       ),
     );
   }
+
 }

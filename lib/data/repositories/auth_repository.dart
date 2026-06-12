@@ -5,11 +5,8 @@ import '../firebase/firebase_auth_service.dart';
 class AuthRepository {
   final FirebaseAuthService _authService;
 
-  AuthRepository({
-    FirebaseAuthService? authService,
-  }) : _authService = authService ?? FirebaseAuthService();
-
-  User? get currentUser => _authService.currentUser;
+  AuthRepository({FirebaseAuthService? authService})
+      : _authService = authService ?? FirebaseAuthService();
 
   Future<User> login({
     required String email,
@@ -19,11 +16,10 @@ class AuthRepository {
       email: email,
       password: password,
     );
-
     final user = credential.user;
 
     if (user == null) {
-      throw Exception('Не удалось выполнить вход');
+      throw StateError('Не удалось выполнить вход');
     }
 
     return user;

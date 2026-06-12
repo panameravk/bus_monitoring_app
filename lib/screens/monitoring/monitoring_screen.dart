@@ -5,9 +5,10 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../../data/repositories/bus_repository.dart';
+import '../../data/repositories/location_repository.dart';
+import '../../models/bus_location_model.dart';
 import '../../models/monitoring_bus_model.dart';
 import '../../services/router_service.dart';
-import '../../data/repositories/location_repository.dart';
 
 class MonitoringScreen extends StatefulWidget {
   const MonitoringScreen({super.key});
@@ -20,99 +21,38 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   final MapController mapController = MapController();
   final TextEditingController searchController = TextEditingController();
   final BusRepository busRepository = BusRepository();
-  final Set<String> activeDriverBusNumbers = {};
   final LocationRepository locationRepository = LocationRepository();
-  StreamSubscription<List<Map<String, dynamic>>>? locationsSubscription;
+  final Set<String> activeDriverBusNumbers = {};
+  final Map<String, LatLng> movementStartPositions = {};
+  final Map<String, LatLng> movementTargetPositions = {};
+  final Map<String, LatLng> lastServerPositions = {};
+  final Map<String, DateTime> movementStartedAt = {};
 
-  bool isLoadingBuses = true;
-  String? busesLoadError;
+  StreamSubscription<List<BusLocationModel>>? locationsSubscription;
+  Timer? smoothingTimer;
 
-  bool isPreparingMap = true;
+  static const Duration _smoothingTick = Duration(milliseconds: 40);
+  static const Duration _movementDuration = Duration(milliseconds: 2200);
+  static const Duration _cameraFollowInterval = Duration(milliseconds: 120);
 
-  Timer? timer;
+  DateTime _lastCameraFollowAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   List<MonitoringBusModel> buses = [];
   MonitoringBusModel? selectedBus;
 
+  bool isLoadingBuses = true;
+  bool isConnecting = false;
+  bool isFollowingBus = true;
+  bool hasOpenedInitialBusList = false;
+  String? busesLoadError;
   String searchQuery = '';
   String selectedCategory = 'all';
-  bool isFollowingBus = true;
-  bool isConnecting = false;
 
   @override
   void initState() {
     super.initState();
-
+    startPositionSmoothing();
     loadBusesFromFirebase();
-  }
-
-  void startActiveLocationsListener() {
-    locationsSubscription?.cancel();
-
-    locationsSubscription = locationRepository.watchActiveBusLocations().listen(
-          (locations) {
-        if (!mounted) return;
-        if (buses.isEmpty) return;
-
-        setState(() {
-          activeDriverBusNumbers
-            ..clear()
-            ..addAll(
-              locations
-                  .map((location) => location['busNumber'])
-                  .whereType<String>(),
-            );
-
-          for (final location in locations) {
-            final busNumber = location['busNumber'] as String?;
-            final latitude = location['latitude'];
-            final longitude = location['longitude'];
-
-            if (busNumber == null || latitude == null || longitude == null) {
-              continue;
-            }
-
-            final index = buses.indexWhere(
-                  (bus) => bus.busNumber == busNumber,
-            );
-
-            if (index == -1) continue;
-
-            final bus = buses[index];
-
-            bus.currentPosition = LatLng(
-              (latitude as num).toDouble(),
-              (longitude as num).toDouble(),
-            );
-          }
-        });
-      },
-      onError: (error) {
-        debugPrint('Ошибка прослушивания bus_locations: $error');
-      },
-    );
-  }
-
-  void startBusMovementTimer() {
-    timer?.cancel();
-
-    timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
-      if (!mounted) return;
-      if (buses.isEmpty) return;
-      if (isPreparingMap) return;
-
-      setState(() {
-        for (final bus in buses) {
-          if (activeDriverBusNumbers.contains(bus.busNumber)) {
-            continue;
-          }
-
-          bus.moveSmooth();
-        }
-      });
-
-      followSelectedBus();
-    });
   }
 
   Future<void> loadBusesFromFirebase() async {
@@ -122,123 +62,228 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       if (!mounted) return;
 
       setState(() {
-        buses = loadedBuses.map((bus) => bus.copy()).toList();
-        selectedBus = buses.isNotEmpty ? buses.first : null;
+        buses = loadedBuses;
+        selectedBus = null;
         isLoadingBuses = false;
-        isPreparingMap = true;
         busesLoadError = null;
       });
 
-      WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
-
-        if (selectedBus != null) {
-          await loadRoadForSelectedBus();
-        }
-
-        await Future.delayed(const Duration(milliseconds: 900));
-
-        if (!mounted) return;
-
-        setState(() {
-          isPreparingMap = false;
-        });
-
-        startBusMovementTimer();
-        startActiveLocationsListener();
-
-        showBusListBottomSheet(getFilteredBuses());
-
-        Future.delayed(const Duration(seconds: 2), () {
-          if (!mounted) return;
-          preloadRoadsForAllBuses();
-        });
-      });
-    } catch (e) {
+      startActiveLocationsListener();
+    } catch (error) {
       if (!mounted) return;
 
       setState(() {
         isLoadingBuses = false;
-        isPreparingMap = false;
-        busesLoadError = e.toString();
+        busesLoadError = error.toString();
       });
     }
   }
 
-  Future<void> preloadRoadsForAllBuses() async {
-    final router = RouterService();
+  void startActiveLocationsListener() {
+    locationsSubscription?.cancel();
 
-    for (final bus in buses) {
-      if (!mounted) return;
-      if (bus.roadLoaded) continue;
+    locationsSubscription = locationRepository.watchActiveBusLocations().listen(
+      handleActiveLocations,
+      onError: (Object error) {
+        debugPrint('Ошибка прослушивания bus_locations: $error');
+      },
+    );
+  }
 
-      try {
-        final waypoints = bus.stops.isNotEmpty
-            ? bus.stops.map((stop) => stop.position).toList()
-            : bus.routePoints;
+  void startPositionSmoothing() {
+    smoothingTimer?.cancel();
 
-        final roadPoints = await router.getRoute(waypoints);
+    smoothingTimer = Timer.periodic(_smoothingTick, (_) {
+      if (!mounted || movementTargetPositions.isEmpty) return;
 
-        if (!mounted) return;
+      final now = DateTime.now();
+      var hasChanges = false;
 
-        setState(() {
-          if (roadPoints.length > waypoints.length) {
-            bus.updateRoutePoints(roadPoints);
-          }
-          bus.roadLoaded = true;
-        });
+      for (final bus in buses) {
+        final start = movementStartPositions[bus.busNumber];
+        final target = movementTargetPositions[bus.busNumber];
+        final startedAt = movementStartedAt[bus.busNumber];
 
-        await Future.delayed(const Duration(milliseconds: 350));
-      } catch (e) {
-        debugPrint('Ошибка фоновой загрузки маршрута ${bus.routeNumber}: $e');
+        if (start == null || target == null || startedAt == null) continue;
+
+        final distanceToTarget = const Distance().as(
+          LengthUnit.Meter,
+          bus.currentPosition,
+          target,
+        );
+
+        // При слишком большом скачке не рисуем автобус через весь город.
+        if (distanceToTarget > 500) {
+          bus.updateExternalPosition(target);
+          movementStartPositions.remove(bus.busNumber);
+          movementStartedAt.remove(bus.busNumber);
+          hasChanges = true;
+          continue;
+        }
+
+        final elapsedMs = now.difference(startedAt).inMilliseconds;
+        final rawProgress = elapsedMs / _movementDuration.inMilliseconds;
+        final progress = rawProgress.clamp(0.0, 1.0).toDouble();
+        // Линейная интерполяция не замедляет автобус перед каждой новой
+        // координатой и поэтому не создаёт эффект движения рывками.
+        final nextPosition = LatLng(
+          start.latitude + (target.latitude - start.latitude) * progress,
+          start.longitude + (target.longitude - start.longitude) * progress,
+        );
+
+        bus.currentPosition = nextPosition;
+        hasChanges = true;
+
+        if (progress >= 1.0) {
+          bus.updateExternalPosition(target);
+          movementStartPositions.remove(bus.busNumber);
+          movementTargetPositions.remove(bus.busNumber);
+          movementStartedAt.remove(bus.busNumber);
+        }
       }
+
+      if (!hasChanges) return;
+
+      setState(() {});
+
+      // Перемещение камеры значительно тяжелее перемещения маркера, поэтому
+      // обновляем её реже, чем позицию автобуса.
+      if (isFollowingBus &&
+          now.difference(_lastCameraFollowAt) >= _cameraFollowInterval) {
+        _lastCameraFollowAt = now;
+        followSelectedBus();
+      }
+    });
+  }
+
+  void handleActiveLocations(List<BusLocationModel> locations) {
+    if (!mounted || buses.isEmpty) return;
+
+    final previousSelectedBusNumber = selectedBus?.busNumber;
+
+    setState(() {
+      activeDriverBusNumbers
+        ..clear()
+        ..addAll(locations.map((location) => location.busNumber));
+
+      movementStartPositions.removeWhere(
+            (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
+      );
+      movementTargetPositions.removeWhere(
+            (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
+      );
+      lastServerPositions.removeWhere(
+            (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
+      );
+      movementStartedAt.removeWhere(
+            (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
+      );
+
+      for (final location in locations) {
+        final index = buses.indexWhere(
+              (bus) => bus.busNumber == location.busNumber,
+        );
+
+        if (index == -1) continue;
+
+        final bus = buses[index];
+        final previousServerPosition =
+        lastServerPositions[location.busNumber];
+
+        // Первая координата устанавливается сразу. Все последующие координаты
+        // становятся целевыми точками для плавного движения маркера.
+        if (previousServerPosition == null) {
+          bus.updateExternalPosition(location.position);
+          lastServerPositions[location.busNumber] = location.position;
+          continue;
+        }
+
+        final serverDistance = const Distance().as(
+          LengthUnit.Meter,
+          previousServerPosition,
+          location.position,
+        );
+
+        // Firestore может повторно прислать тот же snapshot. Не запускаем
+        // новую анимацию, если координата фактически не изменилась.
+        if (serverDistance < 0.5) continue;
+
+        movementStartPositions[location.busNumber] = bus.currentPosition;
+        movementTargetPositions[location.busNumber] = location.position;
+        movementStartedAt[location.busNumber] = DateTime.now();
+        lastServerPositions[location.busNumber] = location.position;
+      }
+
+      final filteredBuses = getFilteredBuses();
+      final selectedIsAvailable = selectedBus != null &&
+          filteredBuses.any(
+                (bus) => bus.busNumber == selectedBus!.busNumber,
+          );
+
+      if (!selectedIsAvailable) {
+        selectedBus = filteredBuses.isEmpty ? null : filteredBuses.first;
+        isFollowingBus = selectedBus != null;
+      }
+    });
+
+    final selectedChanged =
+        previousSelectedBusNumber != selectedBus?.busNumber;
+
+    if (selectedChanged && selectedBus != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || selectedBus == null) return;
+        mapController.move(selectedBus!.currentPosition, 14.5);
+        loadRoadForSelectedBus();
+      });
+    } else if (selectedBus != null && isFollowingBus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) followSelectedBus();
+      });
+    }
+
+    final activeBuses = getFilteredBuses();
+    if (!hasOpenedInitialBusList && activeBuses.isNotEmpty) {
+      hasOpenedInitialBusList = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) showBusListBottomSheet(getFilteredBuses());
+      });
     }
   }
 
   Future<void> loadRoadForSelectedBus() async {
     final bus = selectedBus;
-    if (bus == null) return;
+    if (bus == null || !activeDriverBusNumbers.contains(bus.busNumber)) return;
 
     if (bus.roadLoaded) {
-      setState(() => isConnecting = false);
+      if (mounted) setState(() => isConnecting = false);
       return;
     }
 
     setState(() => isConnecting = true);
 
-    final router = RouterService();
-
     try {
+      final currentPosition = bus.currentPosition;
       final waypoints = bus.stops.isNotEmpty
           ? bus.stops.map((stop) => stop.position).toList()
           : bus.routePoints;
-
-      final roadPoints = await router.getRoute(waypoints);
+      final roadPoints = await RouterService().getRoute(waypoints);
 
       if (!mounted) return;
 
       setState(() {
         if (roadPoints.length > waypoints.length) {
           bus.updateRoutePoints(roadPoints);
+          bus.updateExternalPosition(currentPosition);
         }
 
         bus.roadLoaded = true;
         isConnecting = false;
       });
-    } catch (e) {
+    } catch (error) {
       if (!mounted) return;
-
       setState(() => isConnecting = false);
-      debugPrint('Ошибка построения маршрута выбранного автобуса: $e');
+      debugPrint('Ошибка построения маршрута выбранного автобуса: $error');
     }
-  }
-
-  @override
-  void dispose() {
-    timer?.cancel();
-    locationsSubscription?.cancel();
-    searchController.dispose();
-    super.dispose();
   }
 
   void followSelectedBus() {
@@ -251,6 +296,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   }
 
   void selectBus(MonitoringBusModel bus) {
+    if (!activeDriverBusNumbers.contains(bus.busNumber)) return;
+
     setState(() {
       selectedBus = bus;
       isFollowingBus = true;
@@ -264,32 +311,40 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     final query = searchQuery.trim().toLowerCase();
 
     return buses.where((bus) {
+      final isOnLine = activeDriverBusNumbers.contains(bus.busNumber);
       final matchesSearch = query.isEmpty ||
           bus.busNumber.toLowerCase().contains(query) ||
           bus.routeNumber.toLowerCase().contains(query) ||
           bus.routeName.toLowerCase().contains(query);
-
       final matchesCategory =
           selectedCategory == 'all' || bus.category == selectedCategory;
 
-      return matchesSearch && matchesCategory;
+      return isOnLine && matchesSearch && matchesCategory;
     }).toList();
   }
 
-  void updateSelectedBusAfterFilter(List<MonitoringBusModel> filteredBuses) {
-    if (filteredBuses.isEmpty) return;
+  void applyCurrentFilters() {
+    final filteredBuses = getFilteredBuses();
 
-    if (selectedBus == null || !filteredBuses.contains(selectedBus)) {
-      selectedBus = filteredBuses.first;
+    setState(() {
+      selectedBus = filteredBuses.isEmpty ? null : filteredBuses.first;
+      isFollowingBus = selectedBus != null;
+    });
+
+    if (selectedBus != null) {
+      mapController.move(selectedBus!.currentPosition, 14.5);
+      loadRoadForSelectedBus();
     }
   }
 
-  LatLng getNearestPointOnRoute(LatLng stopPosition, List<LatLng> routePoints) {
+  LatLng getNearestPointOnRoute(
+      LatLng stopPosition,
+      List<LatLng> routePoints,
+      ) {
     if (routePoints.isEmpty) return stopPosition;
 
     final distance = const Distance();
     LatLng nearestPoint = routePoints.first;
-
     double minDistance = distance.as(
       LengthUnit.Meter,
       stopPosition,
@@ -312,21 +367,27 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     return nearestPoint;
   }
 
-  void showBusListBottomSheet(List<MonitoringBusModel> buses) {
+  void showBusListBottomSheet(List<MonitoringBusModel> activeBuses) {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) {
-        return _BusListSheet(
-          buses: buses,
-          onBusSelected: (bus) {
-            Navigator.pop(context);
-            selectBus(bus);
-          },
-        );
-      },
+      builder: (_) => _BusListSheet(
+        buses: activeBuses,
+        onBusSelected: (bus) {
+          Navigator.pop(context);
+          selectBus(bus);
+        },
+      ),
     );
+  }
+
+  @override
+  void dispose() {
+    smoothingTimer?.cancel();
+    locationsSubscription?.cancel();
+    searchController.dispose();
+    super.dispose();
   }
 
   @override
@@ -334,9 +395,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     if (isLoadingBuses) {
       return const Scaffold(
         backgroundColor: Color(0xFFF4F6F8),
-        body: Center(
-          child: CircularProgressIndicator(),
-        ),
+        body: Center(child: CircularProgressIndicator()),
       );
     }
 
@@ -346,38 +405,44 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
         body: Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(
-              'Ошибка загрузки автобусов из Firebase:\n$busesLoadError',
-              textAlign: TextAlign.center,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.cloud_off_rounded, size: 46, color: Colors.red),
+                const SizedBox(height: 14),
+                Text(
+                  'Ошибка загрузки автобусов из Firebase:\n$busesLoadError',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      isLoadingBuses = true;
+                      busesLoadError = null;
+                    });
+                    loadBusesFromFirebase();
+                  },
+                  child: const Text('Повторить'),
+                ),
+              ],
             ),
           ),
         ),
       );
     }
 
-    if (buses.isEmpty) {
-      return const Scaffold(
-        backgroundColor: Color(0xFFF4F6F8),
-        body: Center(
-          child: Text(
-            'Автобусы не найдены в Firebase',
-            style: TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-        ),
-      );
-    }
     final filteredBuses = getFilteredBuses();
-    updateSelectedBusAfterFilter(filteredBuses);
-
-    final currentSelectedBus =
-    filteredBuses.contains(selectedBus) ? selectedBus : null;
+    final currentSelectedBus = selectedBus != null &&
+        filteredBuses.any(
+              (bus) => bus.busNumber == selectedBus!.busNumber,
+        )
+        ? selectedBus
+        : null;
 
     return Scaffold(
       body: Stack(
@@ -385,14 +450,12 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           FlutterMap(
             mapController: mapController,
             options: MapOptions(
-              initialCenter:
-              selectedBus?.currentPosition ?? const LatLng(59.9400, 30.3100),
+              initialCenter: currentSelectedBus?.currentPosition ??
+                  const LatLng(59.9400, 30.3100),
               initialZoom: 13,
               onPositionChanged: (position, hasGesture) {
                 if (hasGesture && isFollowingBus) {
-                  setState(() {
-                    isFollowingBus = false;
-                  });
+                  setState(() => isFollowingBus = false);
                 }
               },
             ),
@@ -404,18 +467,16 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                 retinaMode: false,
                 maxZoom: 19,
               ),
-
               if (currentSelectedBus != null)
                 PolylineLayer(
                   polylines: [
                     Polyline(
                       points: currentSelectedBus.routePoints,
                       strokeWidth: 2.8,
-                      color: currentSelectedBus.color.withOpacity(0.78),
+                      color: currentSelectedBus.color.withValues(alpha: 0.78),
                     ),
                   ],
                 ),
-
               if (currentSelectedBus != null)
                 MarkerLayer(
                   markers: currentSelectedBus.stops.map((stop) {
@@ -443,7 +504,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                             ),
                             boxShadow: [
                               BoxShadow(
-                                color: Colors.black.withOpacity(0.18),
+                                color: Colors.black.withValues(alpha: 0.18),
                                 blurRadius: 5,
                                 offset: const Offset(0, 2),
                               ),
@@ -464,10 +525,9 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                     );
                   }).toList(),
                 ),
-
               MarkerLayer(
                 markers: filteredBuses.map((bus) {
-                  final isSelected = selectedBus == bus;
+                  final isSelected = selectedBus?.busNumber == bus.busNumber;
                   final isBroken = !bus.canMove;
                   final hasRepairRequest = bus.hasRepairRequest;
 
@@ -507,8 +567,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                               ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: Colors.black.withOpacity(
-                                    isSelected ? 0.30 : 0.18,
+                                  color: Colors.black.withValues(
+                                    alpha: isSelected ? 0.30 : 0.18,
                                   ),
                                   blurRadius: isSelected ? 10 : 6,
                                   offset: const Offset(0, 3),
@@ -539,7 +599,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                               ),
                             ),
                           ),
-
                           if (hasRepairRequest)
                             Positioned(
                               right: -1,
@@ -556,7 +615,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                                   ),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: Colors.black.withOpacity(0.25),
+                                      color: Colors.black.withValues(alpha: 0.25),
                                       blurRadius: 4,
                                       offset: const Offset(0, 2),
                                     ),
@@ -574,7 +633,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                                 ),
                               ),
                             ),
-
                           if (isBroken)
                             Positioned(
                               right: -1,
@@ -605,60 +663,61 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
               ),
             ],
           ),
-
-          if (isPreparingMap)
+          if (filteredBuses.isEmpty)
             Positioned.fill(
-              child: Container(
-                color: Colors.white.withOpacity(0.72),
-                child: const Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(),
-                      SizedBox(height: 16),
-                      Text(
-                        'Подготовка карты...',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 32),
+                    padding: const EdgeInsets.all(22),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.94),
+                      borderRadius: BorderRadius.circular(24),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Colors.black12,
+                          blurRadius: 18,
+                          offset: Offset(0, 6),
                         ),
-                      ),
-                      SizedBox(height: 6),
-                      Text(
-                        'Загружаем маршрут и данные автобусов',
-                        style: TextStyle(
-                          color: Colors.grey,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.directions_bus_outlined,
+                          color: Colors.blue,
+                          size: 42,
                         ),
-                      ),
-                    ],
+                        const SizedBox(height: 12),
+                        Text(
+                          activeDriverBusNumbers.isEmpty
+                              ? 'Сейчас нет автобусов на линии'
+                              : 'По выбранным фильтрам автобусы не найдены',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          activeDriverBusNumbers.isEmpty
+                              ? 'Автобус появится после того, как водитель начнёт смену.'
+                              : 'Измените поиск или выбранную категорию.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.grey.shade600,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-
-          Positioned(
-            left: 16,
-            bottom: 240,
-            child: Column(
-              children: [
-                _MapActionButton(
-                  icon: Icons.arrow_back_ios_new_rounded,
-                  onTap: () {
-                    Navigator.pop(context);
-                  },
-                ),
-
-                const SizedBox(height: 12),
-
-                _BusListButton(
-                  onTap: () => showBusListBottomSheet(filteredBuses),
-                ),
-              ],
-            ),
-          ),
-
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
@@ -673,61 +732,43 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                     controller: searchController,
                     searchQuery: searchQuery,
                     onChanged: (value) {
-                      setState(() {
-                        searchQuery = value;
-                        final results = getFilteredBuses();
-
-                        if (results.isNotEmpty) {
-                          selectedBus = results.first;
-                          isFollowingBus = true;
-                          mapController.move(
-                            selectedBus!.currentPosition,
-                            mapController.camera.zoom,
-                          );
-                        }
-                      });
-                      loadRoadForSelectedBus();
+                      searchQuery = value;
+                      applyCurrentFilters();
                     },
                     onClear: () {
-                      setState(() {
-                        searchController.clear();
-                        searchQuery = '';
-                      });
+                      searchController.clear();
+                      searchQuery = '';
+                      applyCurrentFilters();
                     },
                   ),
                   const SizedBox(height: 12),
                   _CategoryFilterPanel(
                     selectedCategory: selectedCategory,
                     onChanged: (category) {
-                      setState(() {
-                        selectedCategory = category;
-
-                        final results = getFilteredBuses();
-                        if (results.isNotEmpty) {
-                          selectedBus = results.first;
-                          isFollowingBus = true;
-                          mapController.move(
-                            selectedBus!.currentPosition,
-                            mapController.camera.zoom,
-                          );
-                        }
-                      });
-                      loadRoadForSelectedBus();
+                      selectedCategory = category;
+                      applyCurrentFilters();
                     },
                   ),
                 ],
               ),
             ),
           ),
-
           Positioned(
             left: 16,
             bottom: 240,
-            child: _BusListButton(
-              onTap: () => showBusListBottomSheet(filteredBuses),
+            child: Column(
+              children: [
+                _MapActionButton(
+                  icon: Icons.arrow_back_ios_new_rounded,
+                  onTap: () => Navigator.pop(context),
+                ),
+                const SizedBox(height: 12),
+                _BusListButton(
+                  onTap: () => showBusListBottomSheet(filteredBuses),
+                ),
+              ],
             ),
           ),
-
           Positioned(
             right: 16,
             bottom: 240,
@@ -754,7 +795,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
               },
             ),
           ),
-
           Positioned(
             left: 16,
             right: 16,
@@ -785,7 +825,7 @@ class _TopStatusPanel extends StatelessWidget {
       height: 62,
       padding: const EdgeInsets.symmetric(horizontal: 18),
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.96),
+        color: Colors.white.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(24),
         boxShadow: const [
           BoxShadow(
@@ -818,7 +858,7 @@ class _TopStatusPanel extends StatelessWidget {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: Colors.green.withOpacity(0.12),
+                color: Colors.green.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(16),
               ),
               child: Text(
@@ -854,7 +894,7 @@ class _SearchPanel extends StatelessWidget {
     return Container(
       height: 58,
       decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.96),
+        color: Colors.white.withValues(alpha: 0.96),
         borderRadius: BorderRadius.circular(22),
         boxShadow: const [
           BoxShadow(
@@ -943,12 +983,12 @@ class _CategoryFilterPanel extends StatelessWidget {
               duration: const Duration(milliseconds: 200),
               padding: const EdgeInsets.symmetric(horizontal: 16),
               decoration: BoxDecoration(
-                color: isSelected ? color : Colors.white.withOpacity(0.9),
+                color: isSelected ? color : Colors.white.withValues(alpha: 0.9),
                 borderRadius: BorderRadius.circular(16),
                 boxShadow: isSelected
                     ? [
                   BoxShadow(
-                    color: color.withOpacity(0.4),
+                    color: color.withValues(alpha: 0.4),
                     blurRadius: 8,
                     offset: const Offset(0, 3),
                   )
@@ -1124,7 +1164,7 @@ class _SelectedBusPanel extends StatelessWidget {
                 width: 60,
                 height: 60,
                 decoration: BoxDecoration(
-                  color: bus!.color.withOpacity(0.15),
+                  color: bus!.color.withValues(alpha: 0.15),
                   borderRadius: BorderRadius.circular(20),
                 ),
                 child: Icon(
@@ -1211,7 +1251,7 @@ class _SelectedBusPanel extends StatelessWidget {
                     vertical: 8,
                   ),
                   decoration: BoxDecoration(
-                    color: _getStatusColor(bus!.technicalStatus).withOpacity(0.12),
+                    color: _getStatusColor(bus!.technicalStatus).withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(14),
                   ),
                   child: Text(
@@ -1253,7 +1293,7 @@ class _SelectedBusPanel extends StatelessWidget {
 
 class _BusListSheet extends StatelessWidget {
   final List<MonitoringBusModel> buses;
-  final Function(MonitoringBusModel) onBusSelected;
+  final ValueChanged<MonitoringBusModel> onBusSelected;
 
   const _BusListSheet({
     required this.buses,
@@ -1307,7 +1347,40 @@ class _BusListSheet extends StatelessWidget {
             ),
           ),
           Expanded(
-            child: ListView.separated(
+            child: buses.isEmpty
+                ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.directions_bus_outlined,
+                      size: 44,
+                      color: Colors.grey.shade400,
+                    ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Нет автобусов на линии',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      'Автобусы появятся после начала смены водителями.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        color: Colors.grey.shade600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            )
+                : ListView.separated(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               itemCount: buses.length,
               separatorBuilder: (_, __) => const SizedBox(height: 12),
@@ -1333,7 +1406,7 @@ class _BusListSheet extends StatelessWidget {
                               width: 50,
                               height: 50,
                               decoration: BoxDecoration(
-                                color: bus.color.withOpacity(0.1),
+                                color: bus.color.withValues(alpha: 0.1),
                                 borderRadius: BorderRadius.circular(15),
                               ),
                               child: Icon(
@@ -1418,7 +1491,7 @@ class _BusListSheet extends StatelessWidget {
                                   vertical: 4,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: statusColor.withOpacity(0.12),
+                                  color: statusColor.withValues(alpha: 0.12),
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Text(

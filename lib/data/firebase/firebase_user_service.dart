@@ -1,15 +1,21 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 
+import '../../models/app_user_profile.dart';
+
 class FirebaseUserService {
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  final FirebaseFirestore _firestore;
 
-  Future<Map<String, dynamic>?> getUserProfile(String uid) async {
-    final doc = await _firestore.collection('users').doc(uid).get();
+  FirebaseUserService({FirebaseFirestore? firestore})
+      : _firestore = firestore ?? FirebaseFirestore.instance;
 
-    if (!doc.exists) {
+  Future<AppUserProfile?> getUserProfile(String uid) async {
+    final document = await _firestore.collection('users').doc(uid).get();
+    final data = document.data();
+
+    if (!document.exists || data == null) {
       return null;
     }
 
-    return doc.data();
+    return AppUserProfile.fromMap(document.id, data);
   }
 }

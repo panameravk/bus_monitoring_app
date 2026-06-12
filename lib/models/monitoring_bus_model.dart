@@ -17,8 +17,7 @@ class MonitoringBusModel {
   final bool isReturnDirection;
 
   List<LatLng> routePoints;
-  late final List<MonitoringStopModel> stops;
-
+  final List<MonitoringStopModel> stops;
   LatLng currentPosition;
 
   int _currentIndex = 0;
@@ -26,7 +25,7 @@ class MonitoringBusModel {
 
   static const double _speedMetersPerSecond = 12.0;
 
-  bool roadLoaded = false;
+  bool roadLoaded;
 
   MonitoringBusModel({
     required this.busNumber,
@@ -38,20 +37,18 @@ class MonitoringBusModel {
     required List<LatLng> routePoints,
     List<MonitoringStopModel>? stops,
     this.isReturnDirection = false,
+    this.roadLoaded = false,
   })  : routePoints = isReturnDirection
       ? List<LatLng>.from(routePoints.reversed)
       : List<LatLng>.from(routePoints),
-        currentPosition = isReturnDirection
-            ? routePoints.last
-            : routePoints.first {
-    final preparedStops = stops != null && stops.isNotEmpty
-        ? stops
-        : _generateStops(routeNumber, routeName, routePoints);
-
-    this.stops = isReturnDirection
-        ? List<MonitoringStopModel>.from(preparedStops.reversed)
-        : List<MonitoringStopModel>.from(preparedStops);
-  }
+        stops = _prepareStops(
+          routeNumber: routeNumber,
+          routeName: routeName,
+          routePoints: routePoints,
+          suppliedStops: stops,
+          isReturnDirection: isReturnDirection,
+        ),
+        currentPosition = isReturnDirection ? routePoints.last : routePoints.first;
 
   MonitoringBusModel._copy({
     required this.busNumber,
@@ -62,9 +59,26 @@ class MonitoringBusModel {
     required this.technicalStatus,
     required this.isReturnDirection,
     required this.routePoints,
-    required List<MonitoringStopModel> stops,
-  }) : currentPosition = routePoints.first {
-    this.stops = stops;
+    required this.stops,
+    required this.currentPosition,
+    required int currentIndex,
+    required this.roadLoaded,
+  }) : _currentIndex = currentIndex;
+
+  static List<MonitoringStopModel> _prepareStops({
+    required String routeNumber,
+    required String routeName,
+    required List<LatLng> routePoints,
+    required List<MonitoringStopModel>? suppliedStops,
+    required bool isReturnDirection,
+  }) {
+    final preparedStops = suppliedStops != null && suppliedStops.isNotEmpty
+        ? suppliedStops
+        : _generateStops(routeNumber, routeName, routePoints);
+
+    return isReturnDirection
+        ? List<MonitoringStopModel>.from(preparedStops.reversed)
+        : List<MonitoringStopModel>.from(preparedStops);
   }
 
   static const Map<String, List<String>> _defaultStopNamesByRoute = {
@@ -446,6 +460,13 @@ class MonitoringBusModel {
     return nearestIndex;
   }
 
+  /// Обновляет позицию, полученную от водителя через Firestore.
+  void updateExternalPosition(LatLng position) {
+    currentPosition = position;
+    _currentIndex = _nearestRoutePointIndex(position);
+    _lastMoveTime = DateTime.now();
+  }
+
   /// Заменяет упрощённые точки маршрута на детальную линию по дорогам.
   void updateRoutePoints(List<LatLng> newPoints) {
     if (newPoints.isEmpty) return;
@@ -529,6 +550,9 @@ class MonitoringBusModel {
       isReturnDirection: isReturnDirection,
       routePoints: List<LatLng>.from(routePoints),
       stops: List<MonitoringStopModel>.from(stops),
+      currentPosition: currentPosition,
+      currentIndex: _currentIndex,
+      roadLoaded: roadLoaded,
     );
   }
 }

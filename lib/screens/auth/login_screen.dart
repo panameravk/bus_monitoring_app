@@ -1,9 +1,11 @@
-import 'package:flutter/material.dart';
-import '../main_menu/main_menu_screen.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/material.dart';
+
+import '../../data/firebase/firebase_notification_service.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../data/repositories/user_repository.dart';
 import '../driver/driver_home_screen.dart';
+import '../main_menu/main_menu_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
@@ -13,10 +15,11 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  final emailController = TextEditingController();
-  final passwordController = TextEditingController();
-  final authRepository = AuthRepository();
-  final userRepository = UserRepository();
+  final TextEditingController emailController = TextEditingController();
+  final TextEditingController passwordController = TextEditingController();
+  final AuthRepository authRepository = AuthRepository();
+  final UserRepository userRepository = UserRepository();
+
   bool isLoading = false;
 
   Future<void> login() async {
@@ -24,99 +27,84 @@ class _LoginScreenState extends State<LoginScreen> {
     final password = passwordController.text.trim();
 
     if (email.isEmpty || password.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Введите email и пароль'),
-        ),
-      );
+      _showMessage('Введите email и пароль');
       return;
     }
 
-    setState(() {
-      isLoading = true;
-    });
+    setState(() => isLoading = true);
 
     try {
       final firebaseUser = await authRepository.login(
         email: email,
         password: password,
       );
-
       final profile = await userRepository.getUserProfile(firebaseUser.uid);
 
       if (!mounted) return;
 
       if (profile == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Профиль пользователя не найден в базе данных'),
+        _showMessage('Профиль пользователя не найден в Firestore');
+        return;
+      }
+
+      if (profile.role == 'dispatcher') {
+        await FirebaseNotificationService.instance
+            .registerDispatcherDevice(profile.uid);
+
+        if (!mounted) return;
+
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => const MainMenuScreen()),
+        );
+        return;
+      }
+
+      if (profile.role == 'driver') {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (_) => DriverHomeScreen(profile: profile),
           ),
         );
         return;
       }
 
-      final role = profile['role'];
-
-      debugPrint('LOGIN ROLE: $role');
-      debugPrint('LOGIN EMAIL: ${firebaseUser.email}');
-      debugPrint('LOGIN UID: ${firebaseUser.uid}');
-
-
-      if (role == 'dispatcher') {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => const MainMenuScreen(),
-          ),
-        );
-      } else if (role == 'driver') {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (_) => const DriverHomeScreen(),
-          ),
-        );
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Неизвестная роль пользователя: $role'),
-          ),
-        );
-      }
-
-    } on FirebaseAuthException catch (e) {
-      String message = 'Ошибка авторизации';
-
-      if (e.code == 'user-not-found') {
-        message = 'Пользователь не найден';
-      } else if (e.code == 'wrong-password') {
-        message = 'Неверный пароль';
-      } else if (e.code == 'invalid-email') {
-        message = 'Некорректный email';
-      } else if (e.code == 'invalid-credential') {
-        message = 'Неверный email или пароль';
-      }
-
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(message)),
-      );
-    } catch (e) {
-      if (!mounted) return;
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Не удалось выполнить вход'),
-        ),
-      );
+      _showMessage('Неизвестная роль пользователя: ${profile.role}');
+    } on FirebaseAuthException catch (error) {
+      _showMessage(_getAuthErrorMessage(error.code));
+    } catch (_) {
+      _showMessage('Не удалось выполнить вход');
     } finally {
       if (mounted) {
-        setState(() {
-          isLoading = false;
-        });
+        setState(() => isLoading = false);
       }
     }
+  }
+
+  String _getAuthErrorMessage(String code) {
+    switch (code) {
+      case 'invalid-email':
+        return 'Некорректный email';
+      case 'user-disabled':
+        return 'Учётная запись отключена';
+      case 'too-many-requests':
+        return 'Слишком много попыток. Повторите позже';
+      case 'invalid-credential':
+      case 'user-not-found':
+      case 'wrong-password':
+        return 'Неверный email или пароль';
+      default:
+        return 'Ошибка авторизации';
+    }
+  }
+
+  void _showMessage(String message) {
+    if (!mounted) return;
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   @override
@@ -154,30 +142,33 @@ class _LoginScreenState extends State<LoginScreen> {
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 32),
-
                 TextField(
                   controller: emailController,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  autofillHints: const [AutofillHints.email],
                   decoration: const InputDecoration(
                     labelText: 'Email',
                     prefixIcon: Icon(Icons.email),
                     border: OutlineInputBorder(),
                   ),
                 ),
-
                 const SizedBox(height: 16),
-
                 TextField(
                   controller: passwordController,
                   obscureText: true,
+                  textInputAction: TextInputAction.done,
+                  autofillHints: const [AutofillHints.password],
+                  onSubmitted: (_) {
+                    if (!isLoading) login();
+                  },
                   decoration: const InputDecoration(
                     labelText: 'Пароль',
                     prefixIcon: Icon(Icons.lock),
                     border: OutlineInputBorder(),
                   ),
                 ),
-
                 const SizedBox(height: 24),
-
                 SizedBox(
                   width: double.infinity,
                   height: 52,
@@ -195,13 +186,9 @@ class _LoginScreenState extends State<LoginScreen> {
                         : const Text('Войти'),
                   ),
                 ),
-
-                const SizedBox(height: 20),
-
+                const SizedBox(height: 18),
                 const Text(
-                  'Тестовые аккаунты:\n'
-                      'passenger@test.ru / 123456\n'
-                      'driver@test.ru / 123456',
+                  'Доступ предоставляется диспетчерам и водителям парка',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: Colors.grey),
                 ),

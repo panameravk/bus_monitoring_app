@@ -8,71 +8,59 @@ import '../firebase/firebase_bus_service.dart';
 class BusRepository {
   final FirebaseBusService _busService;
 
-  BusRepository({
-    FirebaseBusService? busService,
-  }) : _busService = busService ?? FirebaseBusService();
-
-  Future<void> uploadInitialBuses(List<MonitoringBusModel> buses) {
-    return _busService.uploadBuses(buses);
-  }
-
-  Future<List<Map<String, dynamic>>> getBuses() {
-    return _busService.getBuses();
-  }
+  BusRepository({FirebaseBusService? busService})
+      : _busService = busService ?? FirebaseBusService();
 
   Stream<List<Map<String, dynamic>>> watchBuses() {
     return _busService.watchBuses();
   }
 
-  Future<List<Map<String, dynamic>>> getStopsByBusId(String busId) {
-    return _busService.getStopsByBusId(busId);
-  }
-
   Future<List<MonitoringBusModel>> getMonitoringBuses() async {
     final busMaps = await _busService.getBuses();
-    final monitoringBuses = <MonitoringBusModel>[];
 
-    for (final busMap in busMaps) {
-      final busId = busMap['busNumber'] as String? ?? busMap['id'] as String;
+    final buses = await Future.wait(
+      busMaps.map(_mapMonitoringBus),
+    );
 
-      final stopMaps = await _busService.getStopsByBusId(busId);
+    return buses.whereType<MonitoringBusModel>().toList();
+  }
 
-      final stops = stopMaps.map((stopMap) {
-        return MonitoringStopModel(
-          name: stopMap['name'] as String? ?? 'Остановка',
-          position: LatLng(
-            (stopMap['latitude'] as num).toDouble(),
-            (stopMap['longitude'] as num).toDouble(),
-          ),
-        );
-      }).toList();
+  Future<MonitoringBusModel?> _mapMonitoringBus(
+      Map<String, dynamic> busMap,
+      ) async {
+    final documentId = busMap['id'] as String? ?? '';
+    final busNumber = busMap['busNumber'] as String? ?? documentId;
 
-      final routePoints = stops.map((stop) => stop.position).toList();
+    if (busNumber.isEmpty) return null;
 
-      if (routePoints.length < 2) {
-        continue;
-      }
-
-      final category = busMap['category'] as String? ?? 'regular';
-
-      monitoringBuses.add(
-        MonitoringBusModel(
-          busNumber: busMap['busNumber'] as String? ?? busId,
-          routeNumber: busMap['routeNumber'] as String? ?? busId,
-          routeName: busMap['routeName'] as String? ?? '',
-          category: category,
-          color: _getBusColorByCategory(category),
-          routePoints: routePoints,
-          stops: stops,
-          technicalStatus:
-          busMap['technicalStatus'] as String? ?? 'Исправен',
-          isReturnDirection:
-          busMap['isReturnDirection'] as bool? ?? false,
+    final stopMaps = await _busService.getStopsByBusId(busNumber);
+    final stops = stopMaps
+        .map(
+          (stopMap) => MonitoringStopModel(
+        name: stopMap['name'] as String? ?? 'Остановка',
+        position: LatLng(
+          (stopMap['latitude'] as num).toDouble(),
+          (stopMap['longitude'] as num).toDouble(),
         ),
-      );
-    }
+      ),
+    )
+        .toList();
 
-    return monitoringBuses;
+    if (stops.length < 2) return null;
+
+    final category = busMap['category'] as String? ?? 'regular';
+
+    return MonitoringBusModel(
+      busNumber: busNumber,
+      routeNumber: busMap['routeNumber'] as String? ?? busNumber,
+      routeName: busMap['routeName'] as String? ?? '',
+      category: category,
+      color: _getBusColorByCategory(category),
+      routePoints: stops.map((stop) => stop.position).toList(),
+      stops: stops,
+      technicalStatus: busMap['technicalStatus'] as String? ?? 'Исправен',
+      isReturnDirection: busMap['isReturnDirection'] as bool? ?? false,
+    );
   }
 
   Color _getBusColorByCategory(String category) {

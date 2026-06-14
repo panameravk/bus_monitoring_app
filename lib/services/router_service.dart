@@ -12,13 +12,46 @@ class RouterService {
   static const Duration _requestTimeout = Duration(seconds: 15);
 
   Future<List<LatLng>> getRoute(List<LatLng> waypoints) async {
+    final preparedWaypoints = _removeAlmostDuplicatePoints(waypoints);
+
+    if (preparedWaypoints.length < 2) return preparedWaypoints;
+
+    final fullRoute = await _requestRoute(preparedWaypoints);
+    if (fullRoute.length > preparedWaypoints.length) {
+      return fullRoute;
+    }
+
+    return _buildSegmentedRoute(preparedWaypoints);
+  }
+
+  Future<List<LatLng>> _buildSegmentedRoute(List<LatLng> waypoints) async {
+    final result = <LatLng>[];
+
+    for (int i = 0; i < waypoints.length - 1; i++) {
+      final segmentStart = waypoints[i];
+      final segmentEnd = waypoints[i + 1];
+      final segment = await _requestRoute([segmentStart, segmentEnd]);
+      final points = segment.length > 2 ? segment : [segmentStart, segmentEnd];
+
+      if (result.isEmpty) {
+        result.addAll(points);
+      } else {
+        result.addAll(points.skip(1));
+      }
+    }
+
+    return result.length > waypoints.length ? result : waypoints;
+  }
+
+  Future<List<LatLng>> _requestRoute(List<LatLng> waypoints) async {
     if (waypoints.length < 2) return waypoints;
 
     final coordinates = waypoints
         .map((point) => '${point.longitude},${point.latitude}')
         .join(';');
+
     final url = Uri.parse(
-      '$_baseUrl/$coordinates?overview=full&geometries=polyline',
+      '$_baseUrl/$coordinates?overview=full&geometries=polyline&steps=false&alternatives=false',
     );
 
     try {
@@ -43,7 +76,7 @@ class RouterService {
 
       final decodedCoordinates = decodePolyline(encodedPolyline);
 
-      return decodedCoordinates
+      final decodedPoints = decodedCoordinates
           .map(
             (coordinate) => LatLng(
           coordinate[0].toDouble(),
@@ -51,6 +84,8 @@ class RouterService {
         ),
       )
           .toList();
+
+      return decodedPoints.length >= 2 ? decodedPoints : waypoints;
     } on TimeoutException {
       debugPrint('OSRM timeout: маршрут не получен за 15 секунд');
       return waypoints;
@@ -58,5 +93,31 @@ class RouterService {
       debugPrint('Ошибка при получении маршрута: $error');
       return waypoints;
     }
+  }
+
+  List<LatLng> _removeAlmostDuplicatePoints(List<LatLng> points) {
+    if (points.length < 2) return points;
+
+    final result = <LatLng>[];
+    final distance = const Distance();
+
+    for (final point in points) {
+      if (result.isEmpty) {
+        result.add(point);
+        continue;
+      }
+
+      final distanceFromPrevious = distance.as(
+        LengthUnit.Meter,
+        result.last,
+        point,
+      );
+
+      if (distanceFromPrevious >= 8) {
+        result.add(point);
+      }
+    }
+
+    return result;
   }
 }

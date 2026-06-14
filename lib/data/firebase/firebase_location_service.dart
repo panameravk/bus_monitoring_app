@@ -14,6 +14,7 @@ class FirebaseLocationService {
     required double latitude,
     required double longitude,
     required String driverId,
+    required String movementPhase,
   }) async {
     final document = _firestore.collection('bus_locations').doc(busNumber);
 
@@ -32,6 +33,7 @@ class FirebaseLocationService {
         'latitude': latitude,
         'longitude': longitude,
         'driverId': driverId,
+        'movementPhase': movementPhase,
         'updatedAt': FieldValue.serverTimestamp(),
       });
     });
@@ -43,6 +45,7 @@ class FirebaseLocationService {
     required double latitude,
     required double longitude,
     required String driverId,
+    required String movementPhase,
   }) async {
     await _firestore.collection('bus_locations').doc(busNumber).set({
       'busNumber': busNumber,
@@ -50,6 +53,7 @@ class FirebaseLocationService {
       'latitude': latitude,
       'longitude': longitude,
       'driverId': driverId,
+      'movementPhase': movementPhase,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
   }

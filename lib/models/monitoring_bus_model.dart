@@ -5,27 +5,53 @@ import 'package:latlong2/latlong.dart';
 
 import 'monitoring_stop_model.dart';
 
+class BusMovementPhase {
+  static const String toStart = 'toStart';
+  static const String outbound = 'outbound';
+  static const String inbound = 'inbound';
+
+  static bool isValid(String value) {
+    return value == toStart || value == outbound || value == inbound;
+  }
+}
+
 class MonitoringBusModel {
   final String busNumber;
   final String routeNumber;
   final String routeName;
   final String category;
   final Color color;
-  final String technicalStatus;
+  final bool isCircular;
 
-  /// false — прямое направление, true — обратное направление.
-  final bool isReturnDirection;
+  /// Точки выезда со стоянки/из парка к первой остановке.
+  List<LatLng> garagePathPoints;
 
+  /// Прямое направление от первой конечной к последней.
+  List<LatLng> outboundRoutePoints;
+
+  /// Обратное направление от последней конечной к первой.
+  List<LatLng> inboundRoutePoints;
+
+  /// Активный путь, который сейчас должен показываться на карте.
   List<LatLng> routePoints;
-  final List<MonitoringStopModel> stops;
+
+  final List<MonitoringStopModel> garageStops;
+  final List<MonitoringStopModel> outboundStops;
+  final List<MonitoringStopModel> inboundStops;
+
+  List<MonitoringStopModel> stops;
   LatLng currentPosition;
+
+  String movementPhase;
+  bool roadLoaded;
+
+  /// Для каждого направления отдельно запоминаем, что путь уже построен по дорогам.
+  final Set<String> roadLoadedPhases;
 
   int _currentIndex = 0;
   DateTime _lastMoveTime = DateTime.now();
 
   static const double _speedMetersPerSecond = 12.0;
-
-  bool roadLoaded;
 
   MonitoringBusModel({
     required this.busNumber,
@@ -33,22 +59,73 @@ class MonitoringBusModel {
     required this.routeName,
     required this.category,
     required this.color,
-    required this.technicalStatus,
     required List<LatLng> routePoints,
+    List<LatLng>? returnRoutePoints,
+    List<LatLng>? garagePathPoints,
     List<MonitoringStopModel>? stops,
-    this.isReturnDirection = false,
+    List<MonitoringStopModel>? returnStops,
+    this.isCircular = false,
+    bool isReturnDirection = false,
     this.roadLoaded = false,
-  })  : routePoints = isReturnDirection
-      ? List<LatLng>.from(routePoints.reversed)
-      : List<LatLng>.from(routePoints),
-        stops = _prepareStops(
+  })  : outboundRoutePoints = List<LatLng>.from(routePoints),
+        inboundRoutePoints = List<LatLng>.from(
+          returnRoutePoints ?? routePoints.reversed.toList(),
+        ),
+        garagePathPoints = _prepareGaragePath(
+          garagePathPoints,
+          routePoints,
+        ),
+        outboundStops = _prepareStops(
           routeNumber: routeNumber,
           routeName: routeName,
           routePoints: routePoints,
           suppliedStops: stops,
-          isReturnDirection: isReturnDirection,
+          isReturnDirection: false,
         ),
-        currentPosition = isReturnDirection ? routePoints.last : routePoints.first;
+        inboundStops = returnStops != null && returnStops.isNotEmpty
+            ? List<MonitoringStopModel>.from(returnStops)
+            : _prepareStops(
+          routeNumber: routeNumber,
+          routeName: routeName,
+          routePoints: returnRoutePoints ?? routePoints.reversed.toList(),
+          suppliedStops: stops == null
+              ? null
+              : List<MonitoringStopModel>.from(stops.reversed),
+          isReturnDirection: false,
+        ),
+        garageStops = _prepareGarageStops(
+          garagePathPoints,
+          routePoints,
+        ),
+        movementPhase = isReturnDirection
+            ? BusMovementPhase.inbound
+            : BusMovementPhase.outbound,
+        routePoints = isReturnDirection
+            ? List<LatLng>.from(returnRoutePoints ?? routePoints.reversed)
+            : List<LatLng>.from(routePoints),
+        stops = isReturnDirection
+            ? (returnStops != null && returnStops.isNotEmpty
+            ? List<MonitoringStopModel>.from(returnStops)
+            : _prepareStops(
+          routeNumber: routeNumber,
+          routeName: routeName,
+          routePoints: returnRoutePoints ?? routePoints.reversed.toList(),
+          suppliedStops: stops == null
+              ? null
+              : List<MonitoringStopModel>.from(stops.reversed),
+          isReturnDirection: false,
+        ))
+            : _prepareStops(
+          routeNumber: routeNumber,
+          routeName: routeName,
+          routePoints: routePoints,
+          suppliedStops: stops,
+          isReturnDirection: false,
+        ),
+        currentPosition = isReturnDirection
+            ? (returnRoutePoints ?? routePoints.reversed.toList()).first
+            : routePoints.first,
+        roadLoadedPhases = <String>{};
 
   MonitoringBusModel._copy({
     required this.busNumber,
@@ -56,14 +133,57 @@ class MonitoringBusModel {
     required this.routeName,
     required this.category,
     required this.color,
-    required this.technicalStatus,
-    required this.isReturnDirection,
+    required this.isCircular,
+    required this.garagePathPoints,
+    required this.outboundRoutePoints,
+    required this.inboundRoutePoints,
     required this.routePoints,
+    required this.garageStops,
+    required this.outboundStops,
+    required this.inboundStops,
     required this.stops,
     required this.currentPosition,
+    required this.movementPhase,
     required int currentIndex,
     required this.roadLoaded,
-  }) : _currentIndex = currentIndex;
+    required Set<String> roadLoadedPhases,
+  })  : roadLoadedPhases = Set<String>.from(roadLoadedPhases),
+        _currentIndex = currentIndex;
+
+  bool get isReturnDirection => movementPhase == BusMovementPhase.inbound;
+
+  static List<LatLng> _prepareGaragePath(
+      List<LatLng>? suppliedGaragePath,
+      List<LatLng> routePoints,
+      ) {
+    if (suppliedGaragePath != null && suppliedGaragePath.length >= 2) {
+      return List<LatLng>.from(suppliedGaragePath);
+    }
+
+    if (routePoints.isEmpty) return const [];
+
+    return [routePoints.first, routePoints.first];
+  }
+
+  static List<MonitoringStopModel> _prepareGarageStops(
+      List<LatLng>? suppliedGaragePath,
+      List<LatLng> routePoints,
+      ) {
+    final path = _prepareGaragePath(suppliedGaragePath, routePoints);
+
+    if (path.length < 2) return const [];
+
+    return [
+      MonitoringStopModel(
+        name: 'Стоянка автобуса',
+        position: path.first,
+      ),
+      MonitoringStopModel(
+        name: 'Первая остановка маршрута',
+        position: path.last,
+      ),
+    ];
+  }
 
   static List<MonitoringStopModel> _prepareStops({
     required String routeNumber,
@@ -84,233 +204,284 @@ class MonitoringBusModel {
   static const Map<String, List<String>> _defaultStopNamesByRoute = {
     '1': [
       'Наличная ул.',
-      'Средний проспект В.О.',
-      '8-я линия В.О.',
-      'Петроградская сторона',
-      'Каменноостровский проспект',
-      'Чёрная речка',
+      'Малый пр. В.О.',
+      'Гаванская ул.',
+      'Средний пр. В.О.',
+      '22-23-я линии В.О.',
+      'Большой пр. В.О.',
+      'Университетская наб.',
+      'Биржевой мост',
+      'пр. Добролюбова',
+      'Большая Пушкарская ул.',
+      'Каменноостровский пр.',
+      'Торжковская ул.',
       'Новосибирская ул.',
     ],
     '9': [
-      'Автобусный парк №2',
-      'Вербная улица',
-      'Репищева улица',
-      'Парашютная улица',
-      'Афонская улица',
-      'Комендантский проспект',
-      'Площадь Комендантская',
-      'Серебристый бульвар',
-      'Парашютная улица',
-      'Репищева улица',
-      'Вербная улица',
-      'Макулатурный проезд',
-      'Проспект Тореза',
-      'Светлановский проспект',
-      'Политехническая улица',
-      'Площадь Мужества',
+      'Автобусная ул.',
+      'Вербная ул.',
+      'Репищева ул.',
+      'Парашютная ул.',
+      'пр. Сизова',
+      'пр. Испытателей',
+      'ст. м. «Пионерская»',
+      '2-й Муринский пр.',
+      'пр. Тореза',
+      'пл. Мужества',
     ],
     '19': [
       'Платформа Новая Деревня',
-      'Торфяная дорога',
-      'Богатырский проспект',
-      'Коломяжский проспект',
-      'Станция метро «Пионерская»',
-      'Чёрная речка',
-      'Савушкина улица',
+      'ул. Генерала Хрулёва',
+      'Коломяжский пр.',
+      'Парашютная ул.',
+      'ул. Маршала Новикова',
+      'пр. Испытателей',
+      'Серебристый бульвар',
+      'Богатырский пр.',
+      'Коломяжский пр.',
       'Платформа Новая Деревня',
     ],
     '40': [
-      'Автобусный парк №2',
-      'Вербная улица',
-      'Репищева улица',
-      'Афонская улица',
-      'Парашютная улица',
-      'Богатырский проспект',
-      'Коломяжский проспект',
-      'Станция метро «Пионерская»',
-      'Проспект Испытателей',
-      'Площадь Мужества',
-      'Светлановский проспект',
-      'Проспект Науки',
-      'Гражданский проспект',
-      'Суздальский проспект',
-      'Проспект Просвещения',
-      'Станция метро «Гражданский проспект»',
-      'Учительская улица',
-      'Проспект Культуры',
+      'Автобусная ул.',
+      'Коломяжский пр.',
+      'ст. м. «Комендантский проспект»',
+      'ст. м. «Пионерская»',
+      'Светлановская пл.',
+      '2-й Муринский пр.',
+      'Тихорецкий пр.',
+      'пр. Просвещения',
+      'пр. Культуры',
     ],
     '76': [
       'Площадь Восстания',
-      'Невский проспект',
-      'Литейный проспект',
-      'Финляндский вокзал',
-      'Петроградская сторона',
-      'Чёрная речка',
-      'Старая Деревня',
-      'Рабочий посёлок',
+      'Лиговский пр.',
+      'Невский пр.',
+      'Садовая ул.',
+      'наб. Лебяжьей канавки',
+      'Троицкий мост',
+      'Каменноостровский пр.',
+      'Большая Пушкарская ул.',
+      'Ждановская наб.',
+      'Новоладожская ул.',
+      'Ушаковский мост',
+      'Приморский пр.',
+      'ул. Савушкина',
     ],
     '86': [
-      'Улица Жени Егоровой',
-      'Проспект Просвещения',
-      'Проспект Художников',
-      'Проспект Науки',
-      'Светлановский проспект',
-      'Площадь Мужества',
+      'АС «Улица Жени Егоровой»',
+      'ул. Жени Егоровой',
+      'Выборгское шоссе',
+      'ст. м. «Озерки»',
+      'пр. Тореза',
+      'пл. Мужества',
     ],
     '93': [
-      'Лахтинский разлив',
-      'Лахтинский проспект',
-      'Старая Деревня',
-      'Богатырский проспект',
-      'Комендантский проспект',
-      'Светлановская площадь',
-      'Проспект Просвещения',
-      'Проспект Культуры',
+      'АС «Лахтинский разлив»',
+      'Школьная ул.',
+      'ул. Савушкина',
+      'ст. м. «Беговая»',
+      'Яхтенная ул.',
+      'Богатырский пр.',
+      'пр. Испытателей',
+      'ст. м. «Пионерская»',
+      'Светлановская пл.',
+      'пр. Энгельса',
+      'пр. Тореза',
+      'Северный пр.',
+      'пр. Культуры',
     ],
     '123': [
-      'Улица Жени Егоровой',
-      'Проспект Просвещения',
-      'Светлановский проспект',
-      'Проспект Науки',
-      'Гражданский проспект',
-      'Проспект Косыгина',
-      'Станция метро «Ладожская»',
+      'АС «Улица Жени Егоровой»',
+      'ул. Жени Егоровой',
+      'Выборгское шоссе',
+      'пр. Луначарского',
+      'ул. Есенина',
+      'Северный пр.',
+      'ст. м. «Академическая»',
+      'Гражданский пр.',
+      'пр. Непокорённых',
+      'Индустриальный пр.',
+      'пр. Косыгина',
+      'Заневский пр.',
+      'ст. м. «Ладожская»',
     ],
     '127': [
-      'Автобусный парк №2',
-      'Вербная улица',
-      'Репищева улица',
-      'Коломяжский проспект',
-      'Пионерская',
-      'Богатырский проспект',
-      'Комендантский проспект',
-      'Долгоозёрная улица',
-      'Шуваловский проспект',
-      'Парашютная улица',
-      'Плесецкая улица',
-      'Комендантский проспект',
-      'Глухарская улица',
+      'Автобусная ул.',
+      'Коломяжский пр.',
+      'ст. м. «Пионерская»',
+      'пр. Испытателей',
+      'Гаккелевская ул.',
+      'ст. м. «Комендантский проспект»',
+      'Комендантский пр.',
       'Арцеуловская аллея',
     ],
     '128': [
       'Наличная ул.',
-      'Большой проспект В.О.',
-      'Средний проспект В.О.',
+      'ст. м. «Приморская»',
+      'Новосмоленская наб.',
+      'ул. Кораблестроителей',
+      'Малый пр. В.О.',
+      '8-9-я линии В.О.',
+      'ст. м. «Василеостровская»',
+      'наб. Макарова',
       'Тучков мост',
-      'Петроградская сторона',
-      'Каменноостровский проспект',
-      'Аптекарский остров',
+      'пр. Добролюбова',
+      'Большая Пушкарская ул.',
+      'Каменноостровский пр.',
+      'ст. м. «Петроградская»',
+      'Павловская ул.',
     ],
     '134': [
-      'Лахтинский разлив',
-      'Лахтинский проспект',
-      'Старая Деревня',
-      'Комендантский проспект',
-      'Богатырский проспект',
-      'Парашютная улица',
-      'Улица Щербакова',
+      'АС «Лахтинский разлив»',
+      'Школьная ул.',
+      'ул. Савушкина',
+      'Яхтенная ул.',
+      'ул. Оптиков',
+      'Туристская ул.',
+      'Богатырский пр.',
+      'Планерная ул.',
+      'Камышовая ул.',
+      'Гаккелевская ул.',
+      'ст. м. «Комендантский проспект»',
+      'Репищева ул.',
+      'Вербная ул.',
+      'Новоколомяжский пр.',
+      'ул. Щербакова',
     ],
     '143': [
-      'Улица Жени Егоровой',
-      'Проспект Просвещения',
-      'Проспект Художников',
-      'Светлановский проспект',
-      'Проспект Науки',
-      'Политехническая улица',
-      'Станция метро «Политехническая»',
+      'АС «Улица Жени Егоровой»',
+      'ул. Жени Егоровой',
+      'Суздальский пр.',
+      'пр. Просвещения',
+      'ст. м. «Проспект Просвещения»',
+      'пр. Художников',
+      'Поэтический бульвар',
+      'ул. Руднева',
+      'пр. Луначарского',
+      'Светлановский пр.',
+      'Тихорецкий пр.',
+      'ул. Гидротехников',
+      'ст. м. «Политехническая»',
     ],
     '154': [
-      'Станция метро «Старая Деревня»',
+      'ст. м. «Старая Деревня»',
       'Торфяная дорога',
-      'Богатырский проспект',
-      'Комендантский проспект',
-      'Парашютная улица',
-      'Шуваловский проспект',
+      'ул. Оптиков',
+      'Планерная ул.',
+      'Долгоозёрная ул.',
+      'Парашютная ул.',
+      'Шуваловский пр.',
     ],
     '171': [
-      'Улица Жени Егоровой',
-      'Проспект Просвещения',
-      'Светлановский проспект',
-      'Площадь Мужества',
-      'Лесной проспект',
-      'Кантемировская улица',
+      'АС «Улица Жени Егоровой»',
+      'ул. Жени Егоровой',
+      'Суздальский пр.',
+      'пр. Королёва',
+      'Долгоозёрная ул.',
+      'Парашютная ул.',
+      'Репищева ул.',
+      'Вербная ул.',
+      'Коломяжский пр.',
+      'ст. м. «Пионерская»',
+      'Кантемировская ул.',
       'АО «Климов»',
     ],
     '172': [
-      'Репищева улица',
-      'Вербная улица',
-      'Парашютная улица',
-      'Долгоозёрная улица',
-      'Комендантская площадь',
-      'Станция метро «Комендантский проспект»',
+      'АС «Репищева улица»',
+      'Репищева ул.',
+      'Вербная ул.',
+      'ул. Генерала Хрулёва',
+      'Коломяжский пр.',
+      'ст. м. «Пионерская»',
+      'Богатырский пр.',
+      'Яхтенная ул.',
+      'ул. Оптиков',
+      'Туристская ул.',
+      'Гаккелевская ул.',
+      'ст. м. «Комендантский проспект»',
     ],
     '180': [
-      'Улица Жени Егоровой',
-      'Проспект Просвещения',
-      'Шуваловский проспект',
-      'Парашютная улица',
+      'АС «Улица Жени Егоровой»',
+      'ул. Жени Егоровой',
+      'пр. Просвещения',
+      'пр. Энгельса',
+      'Суздальский пр.',
+      'Дорога в Каменку',
+      'ул. Полевая Садовая',
       'Каменка',
-      'Посёлок Каменка',
     ],
     '184': [
       'Улица Шаврова',
-      'Комендантский проспект',
-      'Долгоозёрная улица',
-      'Парашютная улица',
-      'Проспект Просвещения',
-      'Улица Жени Егоровой',
+      'Комендантский пр.',
+      'Долгоозёрная ул.',
+      'Планерная ул.',
+      'Глухарская ул.',
+      'Парашютная ул.',
+      'Дорога в Каменку',
+      'Выборгское шоссе',
+      'АС «Улица Жени Егоровой»',
     ],
     '198': [
-      'Улица Жени Егоровой',
-      'Проспект Просвещения',
-      'Проспект Энгельса',
-      'Парнас',
-      'Станция метро «Парнас»',
-      'Парнас',
+      'АС «Улица Жени Егоровой»',
+      'ул. Жени Егоровой',
+      'Суздальский пр.',
+      'ул. Композиторов',
+      'пр. Просвещения',
+      'ул. Демьяна Бедного',
+      'Суздальский пр.',
+      'пр. Энгельса',
+      'ул. Михаила Дудина',
+      'ст. м. «Парнас»',
     ],
     '221': [
-      'Станция метро «Пионерская»',
-      'Коломяжский проспект',
-      'Удельная',
-      'Проспект Энгельса',
-      'Парголово',
+      'ст. м. «Пионерская»',
+      'Коломяжский пр.',
+      'Парашютная ул.',
+      'Дорога в Каменку',
+      'Михайловская дорога',
       'Северное кладбище',
     ],
     '397': [
-      'Станция метро «Проспект Просвещения»',
-      'Проспект Энгельса',
-      'Парнас',
-      'Посёлок Парголово',
+      'ст. м. «Проспект Просвещения»',
+      'пр. Просвещения',
+      'пр. Энгельса',
+      'Выборгское шоссе',
+      'ул. Первого Мая',
+      'ул. Ленина',
       'СПК «Пригородный»',
     ],
     '398': [
       'Станция Парголово',
-      'Парголово',
-      'Левашово',
+      'Выборгское шоссе',
+      'Ленинградская ул.',
       'Песочный',
+      'Краснофлотская ул.',
       'Платформа Песочная',
     ],
     '1Мб': [
-      'Проспект Маршала Жукова',
+      'АС «Проспект Маршала Жукова»',
       'Автово',
       'Балтийская',
       'Площадь Восстания',
-      'Чернышевская',
+      'ст. м. «Чернышевская»',
     ],
     '2Мб': [
-      'Улица Жени Егоровой',
+      'АС «Улица Жени Егоровой»',
       'Озерки',
       'Петроградская',
       'Невский проспект',
       'Технологический институт',
-      'Новокузнецкая улица',
+      'Новокузнецкая ул.',
     ],
     '5М': [
+      'Линия М5',
       'Проспект Просвещения',
-      'Площадь Мужества',
-      'Площадь Восстания',
-      'Лиговский проспект',
-      'Ночной маршрут линии М5',
+      'Комендантский проспект',
+      'Старая Деревня',
+      'Адмиралтейская',
+      'Звенигородская',
+      'Международная',
+      'Шушары',
     ],
   };
 
@@ -325,7 +496,7 @@ class MonitoringBusModel {
 
     if (routeStopNames != null && routeStopNames.isNotEmpty) {
       return List.generate(points.length, (index) {
-        final safeIndex = index.clamp(0, routeStopNames.length - 1);
+        final safeIndex = index.clamp(0, routeStopNames.length - 1).toInt();
         return MonitoringStopModel(
           name: routeStopNames[safeIndex],
           position: points[index],
@@ -354,82 +525,93 @@ class MonitoringBusModel {
     });
   }
 
-  /// Автобус двигается, если он не находится в состоянии серьёзного повреждения.
-  bool get canMove => technicalStatus != 'Поврежден, ждёт мастеров';
-
-  /// Автобус двигается, но требует внимания ремонтной службы.
-  bool get hasRepairRequest => technicalStatus == 'В заявке на ремонт';
-
-  /// Текст направления для карточки.
-  String get directionTitle =>
-      isReturnDirection ? 'Обратное направление' : 'Прямое направление';
-
-  /// Текст с последней остановкой или местом простоя для карточки.
-  String get locationDescription {
-    if (stops.isEmpty) {
-      return canMove ? 'Последняя остановка: не определена' : 'Место простоя: не определено';
+  String get directionTitle {
+    switch (movementPhase) {
+      case BusMovementPhase.toStart:
+        return 'Прямое направление';
+      case BusMovementPhase.inbound:
+        return 'Обратное направление';
+      case BusMovementPhase.outbound:
+      default:
+        return 'Прямое направление';
     }
-
-    if (!canMove) {
-      final segment = _getCurrentStopSegment();
-      if (segment == null) {
-        return 'Стоит у остановки: ${stops.first.name}';
-      }
-
-      return 'Стоит между: ${segment.$1.name} — ${segment.$2.name}';
-    }
-
-    return 'Последняя остановка: $lastPassedStopName';
   }
 
-  /// Последняя остановка, которую автобус уже проехал.
-  String get lastPassedStopName {
+  String get locationDescription {
+    if (stops.isEmpty) return 'Следующая остановка: не определена';
+
+    return 'Следующая остановка: $nextStopName';
+  }
+
+  String get previousStopName {
     if (stops.isEmpty) return 'не определена';
 
     final currentRouteIndex = _currentIndex.clamp(0, routePoints.length - 1);
-    int lastStopIndex = 0;
+    var previousStopIndex = 0;
 
     for (int i = 0; i < stops.length; i++) {
       final stopRouteIndex = _nearestRoutePointIndex(stops[i].position);
 
       if (stopRouteIndex <= currentRouteIndex) {
-        lastStopIndex = i;
+        previousStopIndex = i;
       } else {
         break;
       }
     }
 
-    return stops[lastStopIndex].name;
+    return stops[previousStopIndex].name;
   }
 
-  (MonitoringStopModel, MonitoringStopModel)? _getCurrentStopSegment() {
-    if (stops.length < 2) return null;
+  String get nextStopName {
+    if (stops.isEmpty) return 'не определена';
 
     final currentRouteIndex = _currentIndex.clamp(0, routePoints.length - 1);
 
-    MonitoringStopModel previousStop = stops.first;
-    MonitoringStopModel nextStop = stops[1];
+    for (final stop in stops) {
+      final stopRouteIndex = _nearestRoutePointIndex(stop.position);
 
-    for (int i = 0; i < stops.length; i++) {
-      final stopRouteIndex = _nearestRoutePointIndex(stops[i].position);
-
-      if (stopRouteIndex <= currentRouteIndex) {
-        previousStop = stops[i];
-
-        if (i + 1 < stops.length) {
-          nextStop = stops[i + 1];
-        }
-      } else {
-        nextStop = stops[i];
-        break;
+      if (stopRouteIndex > currentRouteIndex) {
+        return stop.name;
       }
     }
 
-    if (previousStop.name == nextStop.name && stops.length > 1) {
-      nextStop = stops[1];
-    }
+    return stops.last.name;
+  }
 
-    return (previousStop, nextStop);
+  List<LatLng> getWaypointsForCurrentPhase() {
+    return getWaypointsForPhase(movementPhase);
+  }
+
+  List<LatLng> getWaypointsForPhase(String phase) {
+    switch (phase) {
+      case BusMovementPhase.toStart:
+        return outboundStops.isNotEmpty
+            ? outboundStops.map((stop) => stop.position).toList()
+            : outboundRoutePoints;
+      case BusMovementPhase.inbound:
+        return inboundStops.isNotEmpty
+            ? inboundStops.map((stop) => stop.position).toList()
+            : inboundRoutePoints;
+      case BusMovementPhase.outbound:
+      default:
+        return outboundStops.isNotEmpty
+            ? outboundStops.map((stop) => stop.position).toList()
+            : outboundRoutePoints;
+    }
+  }
+
+  List<LatLng> get displayRoutePoints => routePoints;
+
+  List<MonitoringStopModel> get displayStops => stops;
+
+  bool isRoadLoadedForPhase(String phase) {
+    return roadLoadedPhases.contains(phase);
+  }
+
+  void markRoadLoadedForPhase(String phase) {
+    if (!BusMovementPhase.isValid(phase)) return;
+    roadLoadedPhases.add(phase);
+    roadLoaded = isRoadLoadedForPhase(movementPhase);
   }
 
   int _nearestRoutePointIndex(LatLng point) {
@@ -460,26 +642,85 @@ class MonitoringBusModel {
     return nearestIndex;
   }
 
-  /// Обновляет позицию, полученную от водителя через Firestore.
-  void updateExternalPosition(LatLng position) {
+  void updateExternalPosition(
+      LatLng position, {
+        String? movementPhase,
+      }) {
+    if (movementPhase != null &&
+        BusMovementPhase.isValid(movementPhase) &&
+        movementPhase != this.movementPhase) {
+      setMovementPhase(movementPhase, keepCurrentPosition: true);
+    }
+
     currentPosition = position;
     _currentIndex = _nearestRoutePointIndex(position);
     _lastMoveTime = DateTime.now();
   }
 
-  /// Заменяет упрощённые точки маршрута на детальную линию по дорогам.
-  void updateRoutePoints(List<LatLng> newPoints) {
-    if (newPoints.isEmpty) return;
+  void setMovementPhase(
+      String phase, {
+        bool keepCurrentPosition = false,
+      }) {
+    if (!BusMovementPhase.isValid(phase)) return;
 
-    routePoints = newPoints;
+    final normalizedPhase = phase == BusMovementPhase.toStart
+        ? BusMovementPhase.outbound
+        : phase;
+
+    final previousPosition = currentPosition;
+
+    movementPhase = normalizedPhase;
+
+    switch (normalizedPhase) {
+      case BusMovementPhase.inbound:
+        routePoints = List<LatLng>.from(inboundRoutePoints);
+        stops = List<MonitoringStopModel>.from(inboundStops);
+        break;
+      case BusMovementPhase.outbound:
+      default:
+        routePoints = List<LatLng>.from(outboundRoutePoints);
+        stops = List<MonitoringStopModel>.from(outboundStops);
+        break;
+    }
+
     _currentIndex = 0;
-    currentPosition = routePoints.first;
+    currentPosition = keepCurrentPosition ? previousPosition : routePoints.first;
+    roadLoaded = isRoadLoadedForPhase(normalizedPhase);
     _lastMoveTime = DateTime.now();
   }
 
-  /// Плавное движение по маршруту с учётом расстояния между точками.
+  void updateRoutePoints(List<LatLng> newPoints) {
+    updateRoutePointsForPhase(movementPhase, newPoints);
+  }
+
+  void updateRoutePointsForPhase(String phase, List<LatLng> newPoints) {
+    if (newPoints.length < 2 || !BusMovementPhase.isValid(phase)) return;
+
+    final normalizedPhase = phase == BusMovementPhase.toStart
+        ? BusMovementPhase.outbound
+        : phase;
+
+    switch (normalizedPhase) {
+      case BusMovementPhase.inbound:
+        inboundRoutePoints = List<LatLng>.from(newPoints);
+        break;
+      case BusMovementPhase.outbound:
+      default:
+        outboundRoutePoints = List<LatLng>.from(newPoints);
+        break;
+    }
+
+    markRoadLoadedForPhase(normalizedPhase);
+
+    if (normalizedPhase == movementPhase) {
+      routePoints = List<LatLng>.from(newPoints);
+      _currentIndex = _nearestRoutePointIndex(currentPosition);
+    }
+
+    _lastMoveTime = DateTime.now();
+  }
+
   void moveSmooth() {
-    if (!canMove) return;
     if (routePoints.length < 2) return;
 
     final now = DateTime.now();
@@ -491,9 +732,8 @@ class MonitoringBusModel {
 
     while (distanceToMove > 0 && routePoints.length > 1) {
       if (_currentIndex >= routePoints.length - 1) {
-        _currentIndex = 0;
-        currentPosition = routePoints.first;
-        return;
+        _switchToNextPhase();
+        continue;
       }
 
       final target = routePoints[_currentIndex + 1];
@@ -503,6 +743,12 @@ class MonitoringBusModel {
         currentPosition,
         target,
       );
+
+      if (segmentDistance < 0.1) {
+        currentPosition = target;
+        _currentIndex++;
+        continue;
+      }
 
       if (segmentDistance <= distanceToMove) {
         currentPosition = target;
@@ -523,12 +769,49 @@ class MonitoringBusModel {
     }
   }
 
-  /// Угол поворота иконки выбранного автобуса.
+  void _switchToNextPhase() {
+    final oldPosition = currentPosition;
+
+    if (movementPhase == BusMovementPhase.outbound ||
+        movementPhase == BusMovementPhase.toStart) {
+      if (isCircular) {
+        movementPhase = BusMovementPhase.outbound;
+        routePoints = List<LatLng>.from(outboundRoutePoints);
+        stops = List<MonitoringStopModel>.from(outboundStops);
+      } else {
+        movementPhase = BusMovementPhase.inbound;
+        routePoints = List<LatLng>.from(inboundRoutePoints);
+        stops = List<MonitoringStopModel>.from(inboundStops);
+      }
+    } else {
+      movementPhase = BusMovementPhase.outbound;
+      routePoints = List<LatLng>.from(outboundRoutePoints);
+      stops = List<MonitoringStopModel>.from(outboundStops);
+    }
+
+    currentPosition = routePoints.first;
+
+    final jumpDistance = const Distance().as(
+      LengthUnit.Meter,
+      oldPosition,
+      currentPosition,
+    );
+
+    if (jumpDistance > 35) {
+      // Защита от видимого телепорта: оставляем автобус в текущей точке,
+      // а ближайший индекс пересчитываем по новому направлению.
+      currentPosition = oldPosition;
+    }
+
+    _currentIndex = _nearestRoutePointIndex(currentPosition);
+    roadLoaded = isRoadLoadedForPhase(movementPhase);
+  }
+
   double getDirectionAngle() {
     if (routePoints.length < 2) return 0;
 
-    final nextIndex = _currentIndex + 1;
-    if (nextIndex >= routePoints.length) return 0;
+    final nextIndex = (_currentIndex + 1).clamp(0, routePoints.length - 1);
+    if (nextIndex == _currentIndex) return 0;
 
     final current = currentPosition;
     final next = routePoints[nextIndex];
@@ -546,13 +829,42 @@ class MonitoringBusModel {
       routeName: routeName,
       category: category,
       color: color,
-      technicalStatus: technicalStatus,
-      isReturnDirection: isReturnDirection,
+      isCircular: isCircular,
+      garagePathPoints: List<LatLng>.from(garagePathPoints),
+      outboundRoutePoints: List<LatLng>.from(outboundRoutePoints),
+      inboundRoutePoints: List<LatLng>.from(inboundRoutePoints),
       routePoints: List<LatLng>.from(routePoints),
+      garageStops: List<MonitoringStopModel>.from(garageStops),
+      outboundStops: List<MonitoringStopModel>.from(outboundStops),
+      inboundStops: List<MonitoringStopModel>.from(inboundStops),
       stops: List<MonitoringStopModel>.from(stops),
       currentPosition: currentPosition,
+      movementPhase: movementPhase,
       currentIndex: _currentIndex,
       roadLoaded: roadLoaded,
+      roadLoadedPhases: roadLoadedPhases,
+    );
+  }
+
+  MonitoringBusModel copyForBus({
+    required String busNumber,
+    String? routeNumber,
+    String? routeName,
+    String? category,
+    Color? color,
+  }) {
+    return MonitoringBusModel(
+      busNumber: busNumber,
+      routeNumber: routeNumber ?? this.routeNumber,
+      routeName: routeName ?? this.routeName,
+      category: category ?? this.category,
+      color: color ?? this.color,
+      routePoints: List<LatLng>.from(outboundRoutePoints),
+      returnRoutePoints: List<LatLng>.from(inboundRoutePoints),
+      garagePathPoints: List<LatLng>.from(garagePathPoints),
+      stops: List<MonitoringStopModel>.from(outboundStops),
+      returnStops: List<MonitoringStopModel>.from(inboundStops),
+      isCircular: isCircular,
     );
   }
 }

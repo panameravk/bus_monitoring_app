@@ -13,6 +13,7 @@ class LocationRepository {
     required double latitude,
     required double longitude,
     required String driverId,
+    required String movementPhase,
   }) {
     return _locationService.startDriverShift(
       busNumber: busNumber,
@@ -20,6 +21,7 @@ class LocationRepository {
       latitude: latitude,
       longitude: longitude,
       driverId: driverId,
+      movementPhase: movementPhase,
     );
   }
 
@@ -29,6 +31,7 @@ class LocationRepository {
     required double latitude,
     required double longitude,
     required String driverId,
+    required String movementPhase,
   }) {
     return _locationService.updateBusLocation(
       busNumber: busNumber,
@@ -36,6 +39,7 @@ class LocationRepository {
       latitude: latitude,
       longitude: longitude,
       driverId: driverId,
+      movementPhase: movementPhase,
     );
   }
 

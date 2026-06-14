@@ -36,6 +36,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
   MonitoringBusModel? selectedBus;
   Timer? locationTimer;
+  StreamSubscription<Map<String, dynamic>>? driverResponsesSubscription;
+  final Set<String> handledDispatcherResponses = <String>{};
 
   bool isLoading = true;
   bool isShiftStarted = false;
@@ -48,6 +50,78 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   void initState() {
     super.initState();
     loadBuses();
+    startDriverResponsesListener();
+  }
+
+
+  void startDriverResponsesListener() {
+    final driverId = widget.profile.uid;
+    final startedAt = DateTime.now();
+
+    driverResponsesSubscription = dispatcherRequestRepository
+        .watchDriverResponses(
+      driverId: driverId,
+      startedAt: startedAt,
+    )
+        .listen(
+          (request) {
+        if (!mounted) return;
+
+        final requestId = request['id'] as String?;
+        final action = request['dispatcherAction'] as String?;
+        final responseText = request['dispatcherResponseText'] as String?;
+
+        if (requestId == null || !handledDispatcherResponses.add(requestId)) {
+          return;
+        }
+
+        if (action == 'callback_15') {
+          unawaited(_showDispatcherResponse(
+            responseText ?? 'Диспетчер свяжется с вами в течение 15 минут',
+          ));
+        }
+      },
+      onError: (Object error) {
+        debugPrint('Ошибка прослушивания ответа диспетчера: $error');
+      },
+    );
+  }
+
+  Future<void> _showDispatcherResponse(String message) async {
+    if (!mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          icon: const Icon(
+            Icons.support_agent_rounded,
+            color: Colors.blue,
+            size: 36,
+          ),
+          title: const Text(
+            'Ответ диспетчера',
+            textAlign: TextAlign.center,
+          ),
+          content: Text(
+            message,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 16,
+              height: 1.45,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          actionsAlignment: MainAxisAlignment.center,
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Понятно'),
+            ),
+          ],
+        );
+      },
+    );
   }
 
   Future<void> loadBuses() async {
@@ -125,6 +199,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         latitude: bus.currentPosition.latitude,
         longitude: bus.currentPosition.longitude,
         driverId: currentUser.uid,
+        movementPhase: bus.movementPhase,
       );
 
       if (!mounted) return;
@@ -146,9 +221,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     setState(() => isPreparingRoute = true);
 
     try {
-      final waypoints = bus.stops.isNotEmpty
-          ? bus.stops.map((stop) => stop.position).toList()
-          : bus.routePoints;
+      final waypoints = bus.getWaypointsForCurrentPhase();
       final roadPoints = await routerService.getRoute(waypoints);
 
       if (roadPoints.length > waypoints.length) {
@@ -188,6 +261,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     isSendingLocation = true;
 
     try {
+      if (!bus.roadLoaded) {
+        await prepareRoadRoute(bus);
+      }
+
       bus.moveSmooth();
 
       await locationRepository.updateBusLocation(
@@ -196,6 +273,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         latitude: bus.currentPosition.latitude,
         longitude: bus.currentPosition.longitude,
         driverId: currentUser.uid,
+        movementPhase: bus.movementPhase,
       );
 
       if (!mounted) return;
@@ -247,32 +325,154 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
     if (isSendingDispatcherRequest) return;
 
-    final confirmed = await showDialog<bool>(
+    final reasonController = TextEditingController();
+    String? selectedReason;
+
+    final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
-        return AlertDialog(
-          title: const Text('Отправить служебное обращение?'),
-          content: Text(
-            '${widget.profile.name}\n'
-                'Автобус №${bus.routeNumber}\n'
-                'Табельный номер: ${widget.profile.employeeId}',
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: const Text('Отмена'),
-            ),
-            FilledButton.icon(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              icon: const Icon(Icons.send_rounded),
-              label: const Text('Отправить'),
-            ),
-          ],
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final dispatcherPhone = widget.profile.dispatcherPhone.trim();
+            final hasDispatcherPhone = dispatcherPhone.isNotEmpty &&
+                dispatcherPhone != 'Не указан';
+
+            return AlertDialog(
+              title: const Text('Служебное обращение'),
+              content: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${widget.profile.name}\n'
+                          'Автобус №${bus.routeNumber}\n'
+                          'Табельный номер: ${widget.profile.employeeId}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        height: 1.45,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(
+                            Icons.phone_in_talk_rounded,
+                            color: Colors.blue,
+                            size: 20,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              hasDispatcherPhone
+                                  ? 'Номер диспетчера: $dispatcherPhone'
+                                  : 'Номер диспетчера: не указан',
+                              style: const TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text(
+                      'Причина обращения',
+                      style: TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w900,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        _ReasonChip(
+                          text: 'Проблема на маршруте',
+                          selected: selectedReason == 'Проблема на маршруте',
+                          onTap: () => setDialogState(() {
+                            selectedReason = 'Проблема на маршруте';
+                            reasonController.text = selectedReason!;
+                          }),
+                        ),
+                        _ReasonChip(
+                          text: 'Нужна связь с диспетчером',
+                          selected: selectedReason == 'Нужна связь с диспетчером',
+                          onTap: () => setDialogState(() {
+                            selectedReason = 'Нужна связь с диспетчером';
+                            reasonController.text = selectedReason!;
+                          }),
+                        ),
+                        _ReasonChip(
+                          text: 'Задержка движения',
+                          selected: selectedReason == 'Задержка движения',
+                          onTap: () => setDialogState(() {
+                            selectedReason = 'Задержка движения';
+                            reasonController.text = selectedReason!;
+                          }),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: reasonController,
+                      minLines: 3,
+                      maxLines: 5,
+                      decoration: InputDecoration(
+                        hintText: 'Можно отправить без причины или описать ситуацию',
+                        filled: true,
+                        fillColor: const Color(0xFFF4F6F8),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(16),
+                          borderSide: BorderSide.none,
+                        ),
+                      ),
+                      onChanged: (_) {
+                        if (selectedReason != null) {
+                          setDialogState(() => selectedReason = null);
+                        }
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: const Text('Отмена'),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext, ''),
+                  child: const Text('Без причины'),
+                ),
+                FilledButton.icon(
+                  onPressed: () => Navigator.pop(
+                    dialogContext,
+                    reasonController.text.trim(),
+                  ),
+                  icon: const Icon(Icons.send_rounded),
+                  label: const Text('Отправить'),
+                ),
+              ],
+            );
+          },
         );
       },
     );
 
-    if (confirmed != true || !mounted) return;
+    reasonController.dispose();
+
+    if (result == null || !mounted) return;
 
     setState(() => isSendingDispatcherRequest = true);
 
@@ -280,6 +480,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       await dispatcherRequestRepository.createRequest(
         driver: widget.profile,
         bus: bus,
+        reason: result,
       );
 
       _showMessage('Служебное обращение отправлено диспетчеру');
@@ -326,6 +527,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
   @override
   void dispose() {
     locationTimer?.cancel();
+    driverResponsesSubscription?.cancel();
     super.dispose();
   }
 
@@ -428,6 +630,9 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                   ? 'Доступно после начала смены'
                   : isSendingDispatcherRequest
                   ? 'Отправляем обращение...'
+                  : widget.profile.dispatcherPhone.trim().isNotEmpty &&
+                  widget.profile.dispatcherPhone != 'Не указан'
+                  ? 'Диспетчер: ${widget.profile.dispatcherPhone}'
                   : 'Сообщить диспетчеру о рабочей ситуации',
               color: Colors.deepPurple,
               onTap: isShiftStarted && !isSendingDispatcherRequest
@@ -623,6 +828,48 @@ class _DriverProfileCard extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+
+class _ReasonChip extends StatelessWidget {
+  final String text;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _ReasonChip({
+    required this.text,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(999),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: selected
+              ? Colors.blue.withValues(alpha: 0.14)
+              : const Color(0xFFF4F6F8),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected ? Colors.blue : Colors.grey.shade300,
+            width: selected ? 1.4 : 1,
+          ),
+        ),
+        child: Text(
+          text,
+          style: TextStyle(
+            color: selected ? Colors.blue : Colors.grey.shade700,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
       ),
     );
   }

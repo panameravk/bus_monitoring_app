@@ -6,132 +6,73 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function userProfile() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    function userExists() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
-    function hasRole(role) {
-      return isSignedIn() && userProfile().data.role == role;
+    function userRole() {
+      return userExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : '';
     }
 
-    function activeShift(busNumber) {
-      return get(
-        /databases/$(database)/documents/bus_locations/$(busNumber)
-      );
+    function isDriver() {
+      return userRole() == 'driver';
     }
 
-    function isValidBusLocation(busId) {
-      return request.resource.data.keys().hasOnly([
-          'busNumber',
-          'routeNumber',
-          'latitude',
-          'longitude',
-          'driverId',
-          'updatedAt'
-        ]) &&
-        request.resource.data.keys().hasAll([
-          'busNumber',
-          'routeNumber',
-          'latitude',
-          'longitude',
-          'driverId',
-          'updatedAt'
-        ]) &&
-        request.resource.data.busNumber == busId &&
-        request.resource.data.busNumber is string &&
-        request.resource.data.routeNumber is string &&
-        request.resource.data.latitude is number &&
-        request.resource.data.longitude is number &&
-        request.resource.data.latitude >= -90 &&
-        request.resource.data.latitude <= 90 &&
-        request.resource.data.longitude >= -180 &&
-        request.resource.data.longitude <= 180 &&
-        request.resource.data.driverId == request.auth.uid &&
-        request.resource.data.updatedAt is timestamp;
-    }
-
-    function isValidDispatcherRequest() {
-      return request.resource.data.keys().hasOnly([
-          'driverId',
-          'driverName',
-          'employeeId',
-          'busNumber',
-          'routeNumber',
-          'status',
-          'createdAt'
-        ]) &&
-        request.resource.data.keys().hasAll([
-          'driverId',
-          'driverName',
-          'employeeId',
-          'busNumber',
-          'routeNumber',
-          'status',
-          'createdAt'
-        ]) &&
-        request.resource.data.driverId == request.auth.uid &&
-        request.resource.data.driverName is string &&
-        request.resource.data.employeeId is string &&
-        request.resource.data.busNumber is string &&
-        request.resource.data.routeNumber is string &&
-        request.resource.data.status == 'new' &&
-        request.resource.data.createdAt is timestamp &&
-        exists(
-          /databases/$(database)/documents/bus_locations/$(request.resource.data.busNumber)
-        ) &&
-        activeShift(request.resource.data.busNumber).data.driverId ==
-          request.auth.uid;
+    function isDispatcher() {
+      return userRole() == 'dispatcher';
     }
 
     match /users/{userId} {
-      allow read: if isSignedIn() &&
-        (request.auth.uid == userId || hasRole('dispatcher'));
-
-      allow update: if isSignedIn() &&
-        request.auth.uid == userId &&
-        request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['fcmTokens']) &&
-        request.resource.data.fcmTokens is list;
-
-      allow create, delete: if false;
+      allow read: if isSignedIn();
+      allow create, update: if isSignedIn() && request.auth.uid == userId;
+      allow delete: if false;
     }
 
     match /buses/{busId} {
       allow read: if isSignedIn();
-      allow write: if false;
+      allow create, update, delete: if isDispatcher();
 
       match /stops/{stopId} {
         allow read: if isSignedIn();
-        allow write: if false;
+        allow create, update, delete: if isDispatcher();
       }
     }
 
-    match /bus_locations/{busId} {
+    match /bus_locations/{busNumber} {
       allow read: if isSignedIn();
-
-      allow create: if hasRole('driver') &&
-        isValidBusLocation(busId);
-
-      allow update: if hasRole('driver') &&
-        resource.data.driverId == request.auth.uid &&
-        isValidBusLocation(busId);
-
-      allow delete: if hasRole('driver') &&
-        resource.data.driverId == request.auth.uid;
+      allow create, update, delete: if isSignedIn() &&
+        (isDriver() || isDispatcher());
     }
 
     match /dispatcher_requests/{requestId} {
-      allow create: if hasRole('driver') && isValidDispatcherRequest();
+      allow read: if isSignedIn();
 
-      allow read: if hasRole('dispatcher') ||
-        (hasRole('driver') && resource.data.driverId == request.auth.uid);
+      allow create: if isSignedIn() &&
+        isDriver() &&
+        request.resource.data.driverId == request.auth.uid &&
+        request.resource.data.status == 'new';
 
-      allow update: if hasRole('dispatcher') &&
-        request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['status', 'resolvedAt']) &&
-        request.resource.data.status in ['new', 'viewed', 'resolved'];
+      allow update: if isSignedIn() &&
+        isDispatcher() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status',
+          'viewedAt',
+          'updatedAt',
+          'dispatcherAction',
+          'dispatcherResponseText'
+        ]) &&
+        request.resource.data.status in [
+          'new',
+          'viewed',
+          'resolved',
+          'response_sent',
+          'in_contact'
+        ];
 
-      allow delete: if false;
+      allow delete: if isDispatcher();
     }
   }
 }

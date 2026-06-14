@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -26,6 +27,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   final Map<String, LatLng> movementStartPositions = {};
   final Map<String, LatLng> movementTargetPositions = {};
   final Map<String, LatLng> lastServerPositions = {};
+  final Map<String, String> lastServerMovementPhases = {};
   final Map<String, DateTime> movementStartedAt = {};
 
   StreamSubscription<List<BusLocationModel>>? locationsSubscription;
@@ -175,6 +177,9 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       lastServerPositions.removeWhere(
             (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
       );
+      lastServerMovementPhases.removeWhere(
+            (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
+      );
       movementStartedAt.removeWhere(
             (busNumber, _) => !activeDriverBusNumbers.contains(busNumber),
       );
@@ -189,12 +194,29 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
         final bus = buses[index];
         final previousServerPosition =
         lastServerPositions[location.busNumber];
+        final previousMovementPhase =
+        lastServerMovementPhases[location.busNumber];
+
+        if (previousMovementPhase != location.movementPhase) {
+          bus.setMovementPhase(
+            location.movementPhase,
+            keepCurrentPosition: previousServerPosition != null,
+          );
+          movementStartPositions.remove(location.busNumber);
+          movementTargetPositions.remove(location.busNumber);
+          movementStartedAt.remove(location.busNumber);
+          lastServerMovementPhases[location.busNumber] = location.movementPhase;
+        }
 
         // Первая координата устанавливается сразу. Все последующие координаты
         // становятся целевыми точками для плавного движения маркера.
         if (previousServerPosition == null) {
-          bus.updateExternalPosition(location.position);
+          bus.updateExternalPosition(
+            location.position,
+            movementPhase: location.movementPhase,
+          );
           lastServerPositions[location.busNumber] = location.position;
+          lastServerMovementPhases[location.busNumber] = location.movementPhase;
           continue;
         }
 
@@ -263,9 +285,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
 
     try {
       final currentPosition = bus.currentPosition;
-      final waypoints = bus.stops.isNotEmpty
-          ? bus.stops.map((stop) => stop.position).toList()
-          : bus.routePoints;
+      final waypoints = bus.getWaypointsForCurrentPhase();
       final roadPoints = await RouterService().getRoute(waypoints);
 
       if (!mounted) return;
@@ -367,6 +387,122 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     return nearestPoint;
   }
 
+
+  double getBusDirectionAngle(MonitoringBusModel bus) {
+    final points = bus.routePoints;
+
+    if (points.length < 2) return 0;
+
+    final distance = const Distance();
+    var nearestIndex = 0;
+    var minDistance = distance.as(
+      LengthUnit.Meter,
+      bus.currentPosition,
+      points.first,
+    );
+
+    for (var i = 1; i < points.length; i++) {
+      final currentDistance = distance.as(
+        LengthUnit.Meter,
+        bus.currentPosition,
+        points[i],
+      );
+
+      if (currentDistance < minDistance) {
+        minDistance = currentDistance;
+        nearestIndex = i;
+      }
+    }
+
+    final nextIndex = nearestIndex < points.length - 1
+        ? nearestIndex + 1
+        : nearestIndex;
+
+    if (nextIndex != nearestIndex) {
+      return calculateBearingRadians(bus.currentPosition, points[nextIndex]);
+    }
+
+    final previousIndex = nearestIndex > 0 ? nearestIndex - 1 : nearestIndex;
+
+    if (previousIndex != nearestIndex) {
+      return calculateBearingRadians(points[previousIndex], bus.currentPosition);
+    }
+
+    return 0;
+  }
+
+  double calculateBearingRadians(LatLng from, LatLng to) {
+    final lat1 = from.latitude * math.pi / 180;
+    final lat2 = to.latitude * math.pi / 180;
+    final deltaLon = (to.longitude - from.longitude) * math.pi / 180;
+
+    final y = math.sin(deltaLon) * math.cos(lat2);
+    final x = math.cos(lat1) * math.sin(lat2) -
+        math.sin(lat1) * math.cos(lat2) * math.cos(deltaLon);
+
+    return math.atan2(y, x);
+  }
+
+  Widget buildBusMarker({
+    required MonitoringBusModel bus,
+    required bool isSelected,
+  }) {
+    final size = isSelected ? 44.0 : 38.0;
+    final circleSize = isSelected ? 36.0 : 31.0;
+
+    return GestureDetector(
+      onTap: () => selectBus(bus),
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Center(
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 250),
+            curve: Curves.easeOut,
+            width: circleSize,
+            height: circleSize,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: isSelected ? bus.color : Colors.white,
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: isSelected ? Colors.white : bus.color,
+                width: isSelected ? 3 : 2,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(
+                    alpha: isSelected ? 0.30 : 0.18,
+                  ),
+                  blurRadius: isSelected ? 10 : 6,
+                  offset: const Offset(0, 3),
+                ),
+              ],
+            ),
+            child: isSelected
+                ? const Icon(
+              Icons.directions_bus_filled,
+              color: Colors.white,
+              size: 21,
+            )
+                : Text(
+              bus.routeNumber,
+              textAlign: TextAlign.center,
+              maxLines: 1,
+              overflow: TextOverflow.visible,
+              style: TextStyle(
+                color: bus.color,
+                fontSize: 10,
+                fontWeight: FontWeight.w900,
+                letterSpacing: -0.4,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   void showBusListBottomSheet(List<MonitoringBusModel> activeBuses) {
     showModalBottomSheet(
       context: context,
@@ -461,8 +597,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             ),
             children: [
               TileLayer(
-                urlTemplate:
-                'https://api.maptiler.com/maps/streets/{z}/{x}/{y}.png?key=pPbNTDatSAhfxKZsaeQb',
+                urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                 userAgentPackageName: 'com.example.bus_monitoring_app',
                 retinaMode: false,
                 maxZoom: 19,
@@ -487,33 +622,33 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
 
                     return Marker(
                       point: stopPoint,
-                      width: 30,
-                      height: 30,
+                      width: 22,
+                      height: 22,
                       alignment: Alignment.center,
                       child: Tooltip(
                         message: stop.name,
                         child: Container(
-                          width: 18,
-                          height: 18,
+                          width: 12,
+                          height: 12,
                           decoration: BoxDecoration(
                             color: Colors.white,
                             shape: BoxShape.circle,
                             border: Border.all(
                               color: currentSelectedBus.color,
-                              width: 3,
+                              width: 2,
                             ),
                             boxShadow: [
                               BoxShadow(
                                 color: Colors.black.withValues(alpha: 0.18),
-                                blurRadius: 5,
-                                offset: const Offset(0, 2),
+                                blurRadius: 3,
+                                offset: const Offset(0, 1),
                               ),
                             ],
                           ),
                           child: Center(
                             child: Container(
-                              width: 5,
-                              height: 5,
+                              width: 3.5,
+                              height: 3.5,
                               decoration: BoxDecoration(
                                 color: currentSelectedBus.color,
                                 shape: BoxShape.circle,
@@ -528,135 +663,15 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
               MarkerLayer(
                 markers: filteredBuses.map((bus) {
                   final isSelected = selectedBus?.busNumber == bus.busNumber;
-                  final isBroken = !bus.canMove;
-                  final hasRepairRequest = bus.hasRepairRequest;
 
                   return Marker(
                     point: bus.currentPosition,
-                    width: isSelected ? 50 : 46,
-                    height: isSelected ? 50 : 38,
+                    width: isSelected ? 48 : 42,
+                    height: isSelected ? 48 : 42,
                     alignment: Alignment.center,
-                    child: GestureDetector(
-                      onTap: () => selectBus(bus),
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        alignment: Alignment.center,
-                        children: [
-                          AnimatedContainer(
-                            duration: const Duration(milliseconds: 250),
-                            curve: Curves.easeOut,
-                            width: isSelected ? 46 : 42,
-                            height: isSelected ? 46 : 30,
-                            alignment: Alignment.center,
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? bus.color
-                                  : isBroken
-                                  ? Colors.grey.shade200
-                                  : Colors.white,
-                              borderRadius: BorderRadius.circular(
-                                isSelected ? 16 : 15,
-                              ),
-                              border: Border.all(
-                                color: isBroken
-                                    ? Colors.grey
-                                    : isSelected
-                                    ? Colors.white
-                                    : bus.color,
-                                width: isSelected ? 3 : 2,
-                              ),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: Colors.black.withValues(
-                                    alpha: isSelected ? 0.30 : 0.18,
-                                  ),
-                                  blurRadius: isSelected ? 10 : 6,
-                                  offset: const Offset(0, 3),
-                                ),
-                              ],
-                            ),
-                            child: isSelected
-                                ? Transform.rotate(
-                              angle: bus.getDirectionAngle(),
-                              child: Icon(
-                                Icons.directions_bus_filled,
-                                color: Colors.white,
-                                size: isBroken ? 20 : 23,
-                              ),
-                            )
-                                : Text(
-                              bus.routeNumber,
-                              textAlign: TextAlign.center,
-                              maxLines: 1,
-                              overflow: TextOverflow.visible,
-                              style: TextStyle(
-                                color: isBroken
-                                    ? Colors.grey.shade700
-                                    : bus.color,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: -0.4,
-                              ),
-                            ),
-                          ),
-                          if (hasRepairRequest)
-                            Positioned(
-                              right: -1,
-                              top: -4,
-                              child: Container(
-                                width: 17,
-                                height: 17,
-                                decoration: BoxDecoration(
-                                  color: Colors.orange,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: 2,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(alpha: 0.25),
-                                      blurRadius: 4,
-                                      offset: const Offset(0, 2),
-                                    ),
-                                  ],
-                                ),
-                                child: const Center(
-                                  child: Text(
-                                    '!',
-                                    style: TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w900,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          if (isBroken)
-                            Positioned(
-                              right: -1,
-                              top: -4,
-                              child: Container(
-                                width: 18,
-                                height: 18,
-                                decoration: BoxDecoration(
-                                  color: Colors.red,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: 2,
-                                  ),
-                                ),
-                                child: const Icon(
-                                  Icons.build,
-                                  color: Colors.white,
-                                  size: 10,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
+                    child: buildBusMarker(
+                      bus: bus,
+                      isSelected: isSelected,
                     ),
                   );
                 }).toList(),
@@ -666,7 +681,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           if (filteredBuses.isEmpty)
             Positioned.fill(
               child: IgnorePointer(
-                child: Center(
+                child: Align(
+                  alignment: const Alignment(0, -0.25),
                   child: Container(
                     margin: const EdgeInsets.symmetric(horizontal: 32),
                     padding: const EdgeInsets.all(22),
@@ -1116,6 +1132,51 @@ class _MapActionButton extends StatelessWidget {
   }
 }
 
+class _StopInfoRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  final Color color;
+
+  const _StopInfoRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 8),
+        Expanded(
+          child: RichText(
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            text: TextSpan(
+              style: TextStyle(
+                fontSize: 13,
+                color: Colors.grey.shade700,
+                fontWeight: FontWeight.w600,
+              ),
+              children: [
+                TextSpan(
+                  text: '$label ',
+                  style: const TextStyle(fontWeight: FontWeight.w900),
+                ),
+                TextSpan(text: value),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _SelectedBusPanel extends StatelessWidget {
   final MonitoringBusModel? bus;
   final bool isFollowingBus;
@@ -1124,19 +1185,6 @@ class _SelectedBusPanel extends StatelessWidget {
     this.bus,
     required this.isFollowingBus,
   });
-
-  Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Исправен':
-        return Colors.green;
-      case 'В заявке на ремонт':
-        return Colors.orange;
-      case 'Поврежден, ждёт мастеров':
-        return Colors.red;
-      default:
-        return Colors.grey;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1221,68 +1269,38 @@ class _SelectedBusPanel extends StatelessWidget {
 
           const SizedBox(height: 16),
 
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Text(
-              bus!.locationDescription,
-              style: TextStyle(
-                fontSize: 13,
-                color: Colors.grey.shade700,
-                fontWeight: FontWeight.w600,
+          Column(
+            children: [
+              _StopInfoRow(
+                icon: Icons.flag_rounded,
+                label: 'Следующая остановка:',
+                value: bus!.nextStopName,
+                color: Colors.blue,
               ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
+              const SizedBox(height: 8),
+              _StopInfoRow(
+                icon: Icons.history_rounded,
+                label: 'Прошлая остановка:',
+                value: bus!.previousStopName,
+                color: Colors.grey,
+              ),
+            ],
           ),
 
           const SizedBox(height: 16),
 
-          SizedBox(
-            height: 42,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  constraints: const BoxConstraints(
-                    maxWidth: 210,
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: _getStatusColor(bus!.technicalStatus).withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Text(
-                    bus!.technicalStatus,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: _getStatusColor(bus!.technicalStatus),
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-
-                const Spacer(),
-
-                Padding(
-                  padding: const EdgeInsets.only(top: 7),
-                  child: Text(
-                    isFollowingBus ? 'Отслеживается' : 'Не отслеживается',
-                    textAlign: TextAlign.right,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: isFollowingBus ? Colors.green : Colors.orange,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                ),
-              ],
+          Align(
+            alignment: Alignment.centerRight,
+            child: Text(
+              isFollowingBus ? 'Отслеживается' : 'Не отслеживается',
+              textAlign: TextAlign.right,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: isFollowingBus ? Colors.green : Colors.orange,
+                fontSize: 12,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
         ],
@@ -1299,19 +1317,6 @@ class _BusListSheet extends StatelessWidget {
     required this.buses,
     required this.onBusSelected,
   });
-
-  Color _getStatusColor(String status) {
-    switch (status) {
-      case 'Исправен':
-        return Colors.green;
-      case 'В заявке на ремонт':
-        return Colors.orange;
-      case 'Поврежден, ждёт мастеров':
-        return Colors.red;
-      default:
-        return Colors.grey;
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -1386,7 +1391,6 @@ class _BusListSheet extends StatelessWidget {
               separatorBuilder: (_, __) => const SizedBox(height: 12),
               itemBuilder: (context, index) {
                 final bus = buses[index];
-                final statusColor = _getStatusColor(bus.technicalStatus);
 
                 return InkWell(
                   onTap: () => onBusSelected(bus),
@@ -1399,57 +1403,17 @@ class _BusListSheet extends StatelessWidget {
                     ),
                     child: Row(
                       children: [
-                        Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Container(
-                              width: 50,
-                              height: 50,
-                              decoration: BoxDecoration(
-                                color: bus.color.withValues(alpha: 0.1),
-                                borderRadius: BorderRadius.circular(15),
-                              ),
-                              child: Icon(
-                                Icons.directions_bus,
-                                color: bus.color,
-                              ),
-                            ),
-                            if (bus.hasRepairRequest || !bus.canMove)
-                              Positioned(
-                                right: -3,
-                                top: -3,
-                                child: Container(
-                                  width: 18,
-                                  height: 18,
-                                  decoration: BoxDecoration(
-                                    color: bus.hasRepairRequest
-                                        ? Colors.orange
-                                        : Colors.red,
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white,
-                                      width: 2,
-                                    ),
-                                  ),
-                                  child: Center(
-                                    child: bus.hasRepairRequest
-                                        ? const Text(
-                                      '!',
-                                      style: TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w900,
-                                      ),
-                                    )
-                                        : const Icon(
-                                      Icons.build,
-                                      color: Colors.white,
-                                      size: 10,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                          ],
+                        Container(
+                          width: 50,
+                          height: 50,
+                          decoration: BoxDecoration(
+                            color: bus.color.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                          child: Icon(
+                            Icons.directions_bus,
+                            color: bus.color,
+                          ),
                         ),
                         const SizedBox(width: 16),
                         Expanded(
@@ -1482,25 +1446,6 @@ class _BusListSheet extends StatelessWidget {
                                   color: Colors.grey.shade500,
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 4,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: statusColor.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: Text(
-                                  bus.technicalStatus,
-                                  style: TextStyle(
-                                    color: statusColor,
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w800,
-                                  ),
                                 ),
                               ),
                             ],

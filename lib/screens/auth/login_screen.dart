@@ -1,7 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import '../../data/firebase/firebase_notification_service.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../data/repositories/user_repository.dart';
 import '../driver/driver_home_screen.dart';
@@ -48,11 +47,6 @@ class _LoginScreenState extends State<LoginScreen> {
       }
 
       if (profile.role == 'dispatcher') {
-        await FirebaseNotificationService.instance
-            .registerDispatcherDevice(profile.uid);
-
-        if (!mounted) return;
-
         Navigator.pushReplacement(
           context,
           MaterialPageRoute(builder: (_) => const MainMenuScreen()),

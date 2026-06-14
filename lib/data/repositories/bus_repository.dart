@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 import '../../models/monitoring_bus_model.dart';
 import '../../models/monitoring_stop_model.dart';
 import '../firebase/firebase_bus_service.dart';
+import '../mock_data.dart';
 
 class BusRepository {
   final FirebaseBusService _busService;
@@ -30,8 +31,23 @@ class BusRepository {
       ) async {
     final documentId = busMap['id'] as String? ?? '';
     final busNumber = busMap['busNumber'] as String? ?? documentId;
+    final routeNumber = busMap['routeNumber'] as String? ?? busNumber;
+    final routeName = busMap['routeName'] as String? ?? '';
+    final category = busMap['category'] as String? ?? 'regular';
 
     if (busNumber.isEmpty) return null;
+
+    final template = MockData.getMonitoringBusTemplateByRouteNumber(routeNumber);
+
+    if (template != null) {
+      return template.copyForBus(
+        busNumber: busNumber,
+        routeNumber: routeNumber,
+        routeName: routeName.isEmpty ? template.routeName : routeName,
+        category: category,
+        color: _getBusColorByCategory(category),
+      );
+    }
 
     final stopMaps = await _busService.getStopsByBusId(busNumber);
     final stops = stopMaps
@@ -48,17 +64,14 @@ class BusRepository {
 
     if (stops.length < 2) return null;
 
-    final category = busMap['category'] as String? ?? 'regular';
-
     return MonitoringBusModel(
       busNumber: busNumber,
-      routeNumber: busMap['routeNumber'] as String? ?? busNumber,
-      routeName: busMap['routeName'] as String? ?? '',
+      routeNumber: routeNumber,
+      routeName: routeName,
       category: category,
       color: _getBusColorByCategory(category),
       routePoints: stops.map((stop) => stop.position).toList(),
       stops: stops,
-      technicalStatus: busMap['technicalStatus'] as String? ?? 'Исправен',
       isReturnDirection: busMap['isReturnDirection'] as bool? ?? false,
     );
   }

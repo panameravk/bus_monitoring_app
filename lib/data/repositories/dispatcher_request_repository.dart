@@ -13,10 +13,38 @@ class DispatcherRequestRepository {
   Future<String> createRequest({
     required AppUserProfile driver,
     required MonitoringBusModel bus,
+    String? reason,
   }) {
     return _requestService.createRequest(
       driver: driver,
       bus: bus,
+      reason: reason,
     );
+  }
+
+  Stream<Map<String, dynamic>> watchRequestsCreatedAfter(DateTime startedAt) {
+    return _requestService.watchRequestsCreatedAfter(startedAt);
+  }
+
+  Stream<Map<String, dynamic>> watchDriverResponses({
+    required String driverId,
+    required DateTime startedAt,
+  }) {
+    return _requestService.watchDriverResponses(
+      driverId: driverId,
+      startedAt: startedAt,
+    );
+  }
+
+  Future<void> markAsViewed(String requestId) {
+    return _requestService.markAsViewed(requestId);
+  }
+
+  Future<void> sendCallbackIn15Minutes(String requestId) {
+    return _requestService.sendCallbackIn15Minutes(requestId);
+  }
+
+  Future<void> markContactStarted(String requestId) {
+    return _requestService.markContactStarted(requestId);
   }
 }

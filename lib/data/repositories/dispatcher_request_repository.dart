@@ -7,8 +7,7 @@ class DispatcherRequestRepository {
 
   DispatcherRequestRepository({
     FirebaseDispatcherRequestService? requestService,
-  }) : _requestService =
-      requestService ?? FirebaseDispatcherRequestService();
+  }) : _requestService = requestService ?? FirebaseDispatcherRequestService();
 
   Future<String> createRequest({
     required AppUserProfile driver,
@@ -33,6 +32,26 @@ class DispatcherRequestRepository {
     return _requestService.watchDriverResponses(
       driverId: driverId,
       startedAt: startedAt,
+    );
+  }
+
+  Stream<List<Map<String, dynamic>>> watchChatMessages(String requestId) {
+    return _requestService.watchChatMessages(requestId);
+  }
+
+  Future<void> sendChatMessage({
+    required String requestId,
+    required String senderId,
+    required String senderName,
+    required String senderRole,
+    required String text,
+  }) {
+    return _requestService.sendChatMessage(
+      requestId: requestId,
+      senderId: senderId,
+      senderName: senderName,
+      senderRole: senderRole,
+      text: text,
     );
   }
 

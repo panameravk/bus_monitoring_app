@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import '../../data/repositories/auth_repository.dart';
 import '../../data/repositories/user_repository.dart';
 import '../driver/driver_home_screen.dart';
-import '../main_menu/main_menu_screen.dart';
+import '../dispatcher/main_menu_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});

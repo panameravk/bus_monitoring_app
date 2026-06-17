@@ -7,7 +7,8 @@ import 'package:flutter/material.dart';
 import '../../data/repositories/bus_repository.dart';
 import '../../data/repositories/dispatcher_request_repository.dart';
 import '../auth/login_screen.dart';
-import '../monitoring/monitoring_screen.dart';
+import 'dispatcher_chat_screen.dart';
+import 'monitoring_screen.dart';
 
 class MainMenuScreen extends StatefulWidget {
   const MainMenuScreen({super.key});
@@ -114,7 +115,6 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
     final employeeId = request['employeeId'] as String? ?? 'не указан';
     final reason = (request['reason'] as String? ?? '').trim();
     final driverEmail = request['driverEmail'] as String? ?? '';
-    final dispatcherPhone = request['dispatcherPhone'] as String? ?? '';
 
     final action = await showDialog<_DispatcherRequestAction>(
       context: context,
@@ -220,14 +220,23 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
           await Navigator.push(
             context,
             MaterialPageRoute(
-              builder: (_) => _DriverContactScreen(
-                driverName: driverName,
-                employeeId: employeeId,
-                routeNumber: routeNumber,
-                driverEmail: driverEmail,
-                dispatcherPhone: dispatcherPhone,
-                reason: reason,
-              ),
+              builder: (_) {
+                final currentUser = FirebaseAuth.instance.currentUser;
+
+                return DispatcherChatScreen(
+                  requestId: requestId,
+                  title: 'Связь с водителем',
+                  senderId: currentUser?.uid ?? 'dispatcher',
+                  senderName: currentUser?.email ?? 'Диспетчер',
+                  senderRole: 'dispatcher',
+                  driverName: driverName,
+                  employeeId: employeeId,
+                  routeNumber: routeNumber,
+                  driverEmail: driverEmail,
+                  reason: reason,
+                  emptyMessage: 'Напишите сообщение водителю.',
+                );
+              },
             ),
           );
         }
@@ -427,298 +436,6 @@ class _RequestInfoRow extends StatelessWidget {
   }
 }
 
-class _DriverContactScreen extends StatefulWidget {
-  final String driverName;
-  final String employeeId;
-  final String routeNumber;
-  final String driverEmail;
-  final String dispatcherPhone;
-  final String reason;
-
-  const _DriverContactScreen({
-    required this.driverName,
-    required this.employeeId,
-    required this.routeNumber,
-    required this.driverEmail,
-    required this.dispatcherPhone,
-    required this.reason,
-  });
-
-  @override
-  State<_DriverContactScreen> createState() => _DriverContactScreenState();
-}
-
-class _DriverContactScreenState extends State<_DriverContactScreen> {
-  final TextEditingController messageController = TextEditingController();
-  final List<String> localMessages = <String>[];
-
-  @override
-  void dispose() {
-    messageController.dispose();
-    super.dispose();
-  }
-
-  void _showUnavailableMessage(String title) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$title доступна как элемент интерфейса прототипа')),
-    );
-  }
-
-  void _sendLocalMessage() {
-    final text = messageController.text.trim();
-    if (text.isEmpty) return;
-
-    setState(() {
-      localMessages.add(text);
-      messageController.clear();
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFFF4F6F8),
-      appBar: AppBar(
-        title: const Text('Связь с водителем'),
-        centerTitle: true,
-      ),
-      body: SafeArea(
-        child: Column(
-          children: [
-            Container(
-              margin: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Colors.black12,
-                    blurRadius: 12,
-                    offset: Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  CircleAvatar(
-                    radius: 28,
-                    backgroundColor: Colors.blue.withValues(alpha: 0.12),
-                    child: const Icon(
-                      Icons.person_rounded,
-                      color: Colors.blue,
-                      size: 32,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          widget.driverName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w900,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          'Автобус №${widget.routeNumber} • ${widget.employeeId}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: Colors.grey.shade600,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        if (widget.driverEmail.trim().isNotEmpty) ...[
-                          const SizedBox(height: 3),
-                          Text(
-                            widget.driverEmail,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: Colors.grey.shade500,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                  _CircleActionButton(
-                    icon: Icons.call_rounded,
-                    color: Colors.green,
-                    onTap: () => _showUnavailableMessage('Обычная связь'),
-                  ),
-                  const SizedBox(width: 8),
-                  _CircleActionButton(
-                    icon: Icons.videocam_rounded,
-                    color: Colors.deepPurple,
-                    onTap: () => _showUnavailableMessage('Видеосвязь'),
-                  ),
-                ],
-              ),
-            ),
-            if (widget.reason.trim().isNotEmpty)
-              Container(
-                width: double.infinity,
-                margin: const EdgeInsets.fromLTRB(16, 0, 16, 10),
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.orange.withValues(alpha: 0.10),
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: Text(
-                  'Причина обращения: ${widget.reason}',
-                  style: const TextStyle(
-                    fontSize: 13,
-                    height: 1.35,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                children: [
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      constraints: BoxConstraints(
-                        maxWidth: MediaQuery.of(context).size.width * 0.76,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Text(
-                        'Ожидается сообщение диспетчера.',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                  for (final message in localMessages) ...[
-                    const SizedBox(height: 10),
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Container(
-                        padding: const EdgeInsets.all(14),
-                        constraints: BoxConstraints(
-                          maxWidth: MediaQuery.of(context).size.width * 0.76,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.blue,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          message,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            Container(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
-              decoration: const BoxDecoration(
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black12,
-                    blurRadius: 12,
-                    offset: Offset(0, -3),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: messageController,
-                      minLines: 1,
-                      maxLines: 4,
-                      decoration: InputDecoration(
-                        hintText: 'Введите сообщение...',
-                        filled: true,
-                        fillColor: const Color(0xFFF4F6F8),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(18),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  InkWell(
-                    onTap: _sendLocalMessage,
-                    borderRadius: BorderRadius.circular(18),
-                    child: Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: Colors.blue,
-                        borderRadius: BorderRadius.circular(18),
-                      ),
-                      child: const Icon(
-                        Icons.send_rounded,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CircleActionButton extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final VoidCallback onTap;
-
-  const _CircleActionButton({
-    required this.icon,
-    required this.color,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(999),
-      child: Container(
-        width: 42,
-        height: 42,
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.12),
-          shape: BoxShape.circle,
-        ),
-        child: Icon(icon, color: color, size: 22),
-      ),
-    );
-  }
-}
 
 class _HeaderCard extends StatelessWidget {
   final int totalBuses;

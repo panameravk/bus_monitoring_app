@@ -73,6 +73,46 @@ class FirebaseDispatcherRequestService {
     );
   }
 
+  Stream<List<Map<String, dynamic>>> watchChatMessages(String requestId) {
+    return _firestore
+        .collection('dispatcher_requests')
+        .doc(requestId)
+        .collection('messages')
+        .orderBy('createdAt')
+        .snapshots()
+        .map(
+          (snapshot) => snapshot.docs.map((doc) {
+        return <String, dynamic>{
+          'id': doc.id,
+          ...doc.data(),
+        };
+      }).toList(),
+    );
+  }
+
+  Future<void> sendChatMessage({
+    required String requestId,
+    required String senderId,
+    required String senderName,
+    required String senderRole,
+    required String text,
+  }) async {
+    final trimmedText = text.trim();
+    if (trimmedText.isEmpty) return;
+
+    await _firestore
+        .collection('dispatcher_requests')
+        .doc(requestId)
+        .collection('messages')
+        .add({
+      'senderId': senderId,
+      'senderName': senderName,
+      'senderRole': senderRole,
+      'text': trimmedText,
+      'createdAt': FieldValue.serverTimestamp(),
+    });
+  }
+
   Future<void> markAsViewed(String requestId) {
     return _firestore.collection('dispatcher_requests').doc(requestId).update({
       'status': 'viewed',

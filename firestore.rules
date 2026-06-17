@@ -73,6 +73,17 @@ service cloud.firestore {
         ];
 
       allow delete: if isDispatcher();
+
+      match /messages/{messageId} {
+        allow read: if isSignedIn();
+        allow create: if isSignedIn() &&
+          request.resource.data.senderId == request.auth.uid &&
+          request.resource.data.senderRole in ['driver', 'dispatcher'] &&
+          request.resource.data.text is string &&
+          request.resource.data.text.size() > 0 &&
+          request.resource.data.text.size() <= 1000;
+        allow update, delete: if false;
+      }
     }
   }
 }

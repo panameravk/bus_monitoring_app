@@ -5,11 +5,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
-import '../../data/repositories/bus_repository.dart';
-import '../../data/repositories/location_repository.dart';
-import '../../models/bus_location_model.dart';
-import '../../models/monitoring_bus_model.dart';
-import '../../services/router_service.dart';
+import 'package:bus_monitoring_app/data/repositories/bus_repository.dart';
+import 'package:bus_monitoring_app/data/repositories/location_repository.dart';
+import 'package:bus_monitoring_app/models/bus_location_model.dart';
+import 'package:bus_monitoring_app/models/monitoring_bus_model.dart';
+import 'package:bus_monitoring_app/services/router_service.dart';
 
 class MonitoringScreen extends StatefulWidget {
   const MonitoringScreen({super.key});

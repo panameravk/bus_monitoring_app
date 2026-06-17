@@ -10,6 +10,7 @@ import '../../models/app_user_profile.dart';
 import '../../models/monitoring_bus_model.dart';
 import '../../services/router_service.dart';
 import '../auth/login_screen.dart';
+import 'driver_chat_screen.dart';
 
 class DriverHomeScreen extends StatefulWidget {
   final AppUserProfile profile;
@@ -71,7 +72,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         final action = request['dispatcherAction'] as String?;
         final responseText = request['dispatcherResponseText'] as String?;
 
-        if (requestId == null || !handledDispatcherResponses.add(requestId)) {
+        if (requestId == null || action == null) {
+          return;
+        }
+
+        final actionKey = '$requestId:$action';
+        if (!handledDispatcherResponses.add(actionKey)) {
           return;
         }
 
@@ -79,6 +85,32 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
           unawaited(_showDispatcherResponse(
             responseText ?? 'Диспетчер свяжется с вами в течение 15 минут',
           ));
+        } else if (action == 'chat_opened') {
+          final routeNumber = request['routeNumber'] as String? ??
+              selectedBus?.routeNumber ??
+              '';
+          final reason = request['reason'] as String? ?? '';
+
+          unawaited(
+            Navigator.push<void>(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => DriverChatScreen(
+                  requestId: requestId,
+                  title: 'Чат с диспетчером',
+                  senderId: widget.profile.uid,
+                  senderName: widget.profile.name,
+                  senderRole: 'driver',
+                  driverName: widget.profile.name,
+                  employeeId: widget.profile.employeeId,
+                  routeNumber: routeNumber,
+                  driverEmail: widget.profile.email,
+                  reason: reason,
+                  emptyMessage: 'Диспетчер открыл чат. Напишите сообщение.',
+                ),
+              ),
+            ),
+          );
         }
       },
       onError: (Object error) {
@@ -191,7 +223,12 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
     }
 
     try {
+      // Каждая новая смена выбранного автобуса должна начинаться
+      // с первой точки прямого направления, даже если этот же автобус
+      // ранее завершил смену на середине или в обратном направлении.
+      bus.resetForNewShift();
       await prepareRoadRoute(bus);
+      bus.resetForNewShift();
 
       await locationRepository.startDriverShift(
         busNumber: bus.busNumber,
@@ -325,6 +362,8 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
     if (isSendingDispatcherRequest) return;
 
+    ScaffoldMessenger.of(context).clearSnackBars();
+
     final reasonController = TextEditingController();
     String? selectedReason;
 
@@ -438,9 +477,10 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                         ),
                       ),
                       onChanged: (_) {
-                        if (selectedReason != null) {
-                          setDialogState(() => selectedReason = null);
-                        }
+                        // Не перестраиваем диалог при каждом вводе символа.
+                        // На Android это могло ломать внутренние зависимости TextField
+                        // и приводить к assertion _dependents.isEmpty в Flutter framework.
+                        selectedReason = null;
                       },
                     ),
                   ],
@@ -448,18 +488,27 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               ),
               actions: [
                 TextButton(
-                  onPressed: () => Navigator.pop(dialogContext),
+                  onPressed: () {
+                    FocusScope.of(dialogContext).unfocus();
+                    Navigator.pop(dialogContext);
+                  },
                   child: const Text('Отмена'),
                 ),
                 TextButton(
-                  onPressed: () => Navigator.pop(dialogContext, ''),
+                  onPressed: () {
+                    FocusScope.of(dialogContext).unfocus();
+                    Navigator.pop(dialogContext, '');
+                  },
                   child: const Text('Без причины'),
                 ),
                 FilledButton.icon(
-                  onPressed: () => Navigator.pop(
-                    dialogContext,
-                    reasonController.text.trim(),
-                  ),
+                  onPressed: () {
+                    FocusScope.of(dialogContext).unfocus();
+                    Navigator.pop(
+                      dialogContext,
+                      reasonController.text.trim(),
+                    );
+                  },
                   icon: const Icon(Icons.send_rounded),
                   label: const Text('Отправить'),
                 ),
@@ -482,8 +531,6 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
         bus: bus,
         reason: result,
       );
-
-      _showMessage('Служебное обращение отправлено диспетчеру');
     } catch (error) {
       _showMessage('Не удалось отправить служебное обращение: $error');
     } finally {
@@ -832,6 +879,7 @@ class _DriverProfileCard extends StatelessWidget {
     );
   }
 }
+
 
 
 class _ReasonChip extends StatelessWidget {

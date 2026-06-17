@@ -689,6 +689,14 @@ class MonitoringBusModel {
     _lastMoveTime = DateTime.now();
   }
 
+  /// Сбрасывает автобус в начальную точку прямого направления перед новой
+  /// сменой водителя. Метод работает для всех автобусов, включая шаблоны из
+  /// MockData и автобусы, загруженные из Firebase, потому что все они
+  /// представлены этой моделью.
+  void resetForNewShift() {
+    setMovementPhase(BusMovementPhase.outbound);
+  }
+
   void updateRoutePoints(List<LatLng> newPoints) {
     updateRoutePointsForPhase(movementPhase, newPoints);
   }

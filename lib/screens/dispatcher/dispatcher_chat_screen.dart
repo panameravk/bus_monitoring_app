@@ -75,6 +75,43 @@ class _DispatcherChatScreenState extends State<DispatcherChatScreen> {
     }
   }
 
+  Future<void> _closeChat() async {
+    final shouldClose = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          title: const Text('Завершить чат?'),
+          content: const Text(
+            'После завершения блок открытого чата пропадет у водителя и диспетчера.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Завершить'),
+            ),
+          ],
+        );
+      },
+    ) ?? false;
+
+    if (!shouldClose) return;
+
+    try {
+      await dispatcherRequestRepository.closeChat(widget.requestId);
+      if (!mounted) return;
+      Navigator.pop(context);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось завершить чат: $error')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -82,6 +119,12 @@ class _DispatcherChatScreenState extends State<DispatcherChatScreen> {
       appBar: AppBar(
         title: Text(widget.title),
         centerTitle: true,
+        actions: [
+          TextButton(
+            onPressed: _closeChat,
+            child: const Text('Завершить'),
+          ),
+        ],
       ),
       body: SafeArea(
         child: Column(

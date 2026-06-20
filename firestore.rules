@@ -61,6 +61,8 @@ service cloud.firestore {
           'status',
           'viewedAt',
           'updatedAt',
+          'closedAt',
+          'chatVisible',
           'dispatcherAction',
           'dispatcherResponseText'
         ]) &&
@@ -69,7 +71,8 @@ service cloud.firestore {
           'viewed',
           'resolved',
           'response_sent',
-          'in_contact'
+          'in_contact',
+          'closed'
         ];
 
       allow delete: if isDispatcher();

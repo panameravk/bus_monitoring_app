@@ -86,31 +86,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
             responseText ?? 'Диспетчер свяжется с вами в течение 15 минут',
           ));
         } else if (action == 'chat_opened') {
-          final routeNumber = request['routeNumber'] as String? ??
-              selectedBus?.routeNumber ??
-              '';
-          final reason = request['reason'] as String? ?? '';
-
-          unawaited(
-            Navigator.push<void>(
-              context,
-              MaterialPageRoute<void>(
-                builder: (_) => DriverChatScreen(
-                  requestId: requestId,
-                  title: 'Чат с диспетчером',
-                  senderId: widget.profile.uid,
-                  senderName: widget.profile.name,
-                  senderRole: 'driver',
-                  driverName: widget.profile.name,
-                  employeeId: widget.profile.employeeId,
-                  routeNumber: routeNumber,
-                  driverEmail: widget.profile.email,
-                  reason: reason,
-                  emptyMessage: 'Диспетчер открыл чат. Напишите сообщение.',
-                ),
-              ),
-            ),
-          );
+          _showMessage('Диспетчер открыл чат. Блок чата находится внизу меню.');
         }
       },
       onError: (Object error) {
@@ -364,12 +340,17 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
 
     ScaffoldMessenger.of(context).clearSnackBars();
 
-    final reasonController = TextEditingController();
-    String? selectedReason;
-
     final result = await showDialog<String>(
       context: context,
       builder: (dialogContext) {
+        String? selectedReason;
+        final reasons = <String>[
+          'Проблема на маршруте',
+          'Нужна связь с диспетчером',
+          'Задержка движения',
+          'Другая причина',
+        ];
+
         return StatefulBuilder(
           builder: (context, setDialogState) {
             final dispatcherPhone = widget.profile.dispatcherPhone.trim();
@@ -425,7 +406,7 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     ),
                     const SizedBox(height: 14),
                     const Text(
-                      'Причина обращения',
+                      'Выберите причину обращения',
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w900,
@@ -435,80 +416,28 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
                     Wrap(
                       spacing: 8,
                       runSpacing: 8,
-                      children: [
-                        _ReasonChip(
-                          text: 'Проблема на маршруте',
-                          selected: selectedReason == 'Проблема на маршруте',
+                      children: reasons.map((reason) {
+                        return _ReasonChip(
+                          text: reason,
+                          selected: selectedReason == reason,
                           onTap: () => setDialogState(() {
-                            selectedReason = 'Проблема на маршруте';
-                            reasonController.text = selectedReason!;
+                            selectedReason = reason;
                           }),
-                        ),
-                        _ReasonChip(
-                          text: 'Нужна связь с диспетчером',
-                          selected: selectedReason == 'Нужна связь с диспетчером',
-                          onTap: () => setDialogState(() {
-                            selectedReason = 'Нужна связь с диспетчером';
-                            reasonController.text = selectedReason!;
-                          }),
-                        ),
-                        _ReasonChip(
-                          text: 'Задержка движения',
-                          selected: selectedReason == 'Задержка движения',
-                          onTap: () => setDialogState(() {
-                            selectedReason = 'Задержка движения';
-                            reasonController.text = selectedReason!;
-                          }),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: reasonController,
-                      minLines: 3,
-                      maxLines: 5,
-                      decoration: InputDecoration(
-                        hintText: 'Можно отправить без причины или описать ситуацию',
-                        filled: true,
-                        fillColor: const Color(0xFFF4F6F8),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(16),
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                      onChanged: (_) {
-                        // Не перестраиваем диалог при каждом вводе символа.
-                        // На Android это могло ломать внутренние зависимости TextField
-                        // и приводить к assertion _dependents.isEmpty в Flutter framework.
-                        selectedReason = null;
-                      },
+                        );
+                      }).toList(),
                     ),
                   ],
                 ),
               ),
               actions: [
                 TextButton(
-                  onPressed: () {
-                    FocusScope.of(dialogContext).unfocus();
-                    Navigator.pop(dialogContext);
-                  },
+                  onPressed: () => Navigator.pop(dialogContext),
                   child: const Text('Отмена'),
                 ),
-                TextButton(
-                  onPressed: () {
-                    FocusScope.of(dialogContext).unfocus();
-                    Navigator.pop(dialogContext, '');
-                  },
-                  child: const Text('Без причины'),
-                ),
                 FilledButton.icon(
-                  onPressed: () {
-                    FocusScope.of(dialogContext).unfocus();
-                    Navigator.pop(
-                      dialogContext,
-                      reasonController.text.trim(),
-                    );
-                  },
+                  onPressed: selectedReason == null
+                      ? null
+                      : () => Navigator.pop(dialogContext, selectedReason),
                   icon: const Icon(Icons.send_rounded),
                   label: const Text('Отправить'),
                 ),
@@ -519,17 +448,36 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       },
     );
 
-    reasonController.dispose();
-
     if (result == null || !mounted) return;
 
     setState(() => isSendingDispatcherRequest = true);
 
     try {
-      await dispatcherRequestRepository.createRequest(
+      final requestId = await dispatcherRequestRepository.createRequest(
         driver: widget.profile,
         bus: bus,
         reason: result,
+      );
+
+      if (!mounted) return;
+
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => DriverChatScreen(
+            requestId: requestId,
+            title: 'Чат с диспетчером',
+            senderId: widget.profile.uid,
+            senderName: widget.profile.name,
+            senderRole: 'driver',
+            driverName: widget.profile.name,
+            employeeId: widget.profile.employeeId,
+            routeNumber: bus.routeNumber,
+            driverEmail: widget.profile.email,
+            reason: result,
+            emptyMessage: 'Обращение отправлено. Ожидайте ответ диспетчера.',
+          ),
+        ),
       );
     } catch (error) {
       _showMessage('Не удалось отправить служебное обращение: $error');
@@ -545,6 +493,41 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
       _showMessage('Перед выходом завершите активную смену');
       return;
     }
+
+    final shouldLogout = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return AlertDialog(
+          icon: const Icon(
+            Icons.logout_rounded,
+            color: Colors.blue,
+            size: 34,
+          ),
+          title: const Text(
+            'Выйти из системы?',
+            textAlign: TextAlign.center,
+          ),
+          content: const Text(
+            'После выхода потребуется снова ввести почту и пароль водителя.',
+            textAlign: TextAlign.center,
+          ),
+          actionsAlignment: MainAxisAlignment.center,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('Выйти'),
+            ),
+          ],
+        );
+      },
+    ) ??
+        false;
+
+    if (!shouldLogout || !mounted) return;
 
     await FirebaseAuth.instance.signOut();
 
@@ -693,12 +676,79 @@ class _DriverHomeScreenState extends State<DriverHomeScreen> {
               )
                   : null,
             ),
+            const SizedBox(height: 12),
+            _OpenDriverChatBlock(
+              profile: widget.profile,
+              repository: dispatcherRequestRepository,
+            ),
           ],
         ),
       ),
     );
   }
 
+}
+
+
+class _OpenDriverChatBlock extends StatelessWidget {
+  final AppUserProfile profile;
+  final DispatcherRequestRepository repository;
+
+  const _OpenDriverChatBlock({
+    required this.profile,
+    required this.repository,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: repository.watchActiveDriverChat(profile.uid),
+      builder: (context, snapshot) {
+        final request = snapshot.data;
+        if (request == null) return const SizedBox.shrink();
+
+        final requestId = request['id'] as String?;
+        if (requestId == null || requestId.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        final reason = request['reason'] as String? ?? '';
+        final routeNumber = request['routeNumber'] as String? ?? '';
+        final employeeId = request['employeeId'] as String? ?? profile.employeeId;
+        final driverEmail = request['driverEmail'] as String? ?? profile.email;
+        final driverName = request['driverName'] as String? ?? profile.name;
+
+        return _DriverActionCard(
+          icon: Icons.chat_bubble_rounded,
+          title: 'Открытый чат',
+          subtitle: reason.trim().isEmpty
+              ? 'Перейти в чат с диспетчером'
+              : 'Причина: $reason',
+          color: Colors.teal,
+          onTap: () {
+            Navigator.push<void>(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => DriverChatScreen(
+                  requestId: requestId,
+                  title: 'Чат с диспетчером',
+                  senderId: profile.uid,
+                  senderName: profile.name,
+                  senderRole: 'driver',
+                  driverName: driverName,
+                  employeeId: employeeId,
+                  routeNumber: routeNumber,
+                  driverEmail: driverEmail,
+                  reason: reason,
+                  emptyMessage: 'Сообщений пока нет. Напишите диспетчеру.',
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
 }
 
 class _DriverHeaderCard extends StatelessWidget {

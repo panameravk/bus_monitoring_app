@@ -21,6 +21,14 @@ class DispatcherRequestRepository {
     );
   }
 
+  Stream<Map<String, dynamic>?> watchActiveDriverChat(String driverId) {
+    return _requestService.watchActiveDriverChat(driverId);
+  }
+
+  Stream<Map<String, dynamic>?> watchActiveDispatcherChat() {
+    return _requestService.watchActiveDispatcherChat();
+  }
+
   Stream<Map<String, dynamic>> watchRequestsCreatedAfter(DateTime startedAt) {
     return _requestService.watchRequestsCreatedAfter(startedAt);
   }
@@ -65,5 +73,9 @@ class DispatcherRequestRepository {
 
   Future<void> markContactStarted(String requestId) {
     return _requestService.markContactStarted(requestId);
+  }
+
+  Future<void> closeChat(String requestId) {
+    return _requestService.closeChat(requestId);
   }
 }

@@ -1,0 +1,24 @@
+{
+  "flutter": {
+    "platforms": {
+      "android": {
+        "default": {
+          "projectId": "bus-monitoring-app",
+          "appId": "1:862514377163:android:64e30b18e6f35bad20464e",
+          "fileOutput": "android/app/google-services.json"
+        }
+      },
+      "dart": {
+        "lib/firebase_options.dart": {
+          "projectId": "bus-monitoring-app",
+          "configurations": {
+            "android": "1:862514377163:android:64e30b18e6f35bad20464e"
+          }
+        }
+      }
+    }
+  },
+  "firestore": {
+    "rules": "firestore.rules"
+  }
+}

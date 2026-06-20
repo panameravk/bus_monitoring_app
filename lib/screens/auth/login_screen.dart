@@ -1,5 +1,6 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../data/repositories/auth_repository.dart';
 import '../../data/repositories/user_repository.dart';
@@ -117,10 +118,16 @@ class _LoginScreenState extends State<LoginScreen> {
           child: SingleChildScrollView(
             child: Column(
               children: [
-                const Icon(
-                  Icons.directions_bus_filled,
-                  size: 90,
-                  color: Colors.blue,
+                SvgPicture.asset(
+                  'Icons/bus_main.svg',
+                  width: 90,
+                  height: 90,
+                  fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Icon(
+                    Icons.directions_bus_filled,
+                    size: 90,
+                    color: Colors.blue,
+                  ),
                 ),
                 const SizedBox(height: 16),
                 const Text(

@@ -365,6 +365,10 @@ class _MainMenuScreenState extends State<MainMenuScreen> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 18),
+                _OpenDispatcherChatBlock(
+                  repository: dispatcherRequestRepository,
+                ),
               ],
             ),
           ),
@@ -436,6 +440,160 @@ class _RequestInfoRow extends StatelessWidget {
   }
 }
 
+
+
+class _OpenDispatcherChatBlock extends StatelessWidget {
+  final DispatcherRequestRepository repository;
+
+  const _OpenDispatcherChatBlock({
+    required this.repository,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return StreamBuilder<Map<String, dynamic>?>(
+      stream: repository.watchActiveDispatcherChat(),
+      builder: (context, snapshot) {
+        final request = snapshot.data;
+        if (request == null) return const SizedBox.shrink();
+
+        final requestId = request['id'] as String?;
+        if (requestId == null || requestId.isEmpty) {
+          return const SizedBox.shrink();
+        }
+
+        final driverName = request['driverName'] as String? ?? 'Водитель';
+        final employeeId = request['employeeId'] as String? ?? 'не указан';
+        final routeNumber = request['routeNumber'] as String? ?? 'не указан';
+        final driverEmail = request['driverEmail'] as String? ?? '';
+        final reason = request['reason'] as String? ?? '';
+
+        return _OpenChatCard(
+          title: 'Открытый чат',
+          subtitle: reason.trim().isEmpty
+              ? 'Водитель ожидает ответа'
+              : '$driverName • $reason',
+          onTap: () async {
+            await repository.markContactStarted(requestId);
+
+            if (!context.mounted) return;
+
+            final currentUser = FirebaseAuth.instance.currentUser;
+            await Navigator.push<void>(
+              context,
+              MaterialPageRoute<void>(
+                builder: (_) => DispatcherChatScreen(
+                  requestId: requestId,
+                  title: 'Чат с водителем',
+                  senderId: currentUser?.uid ?? 'dispatcher',
+                  senderName: currentUser?.email ?? 'Диспетчер',
+                  senderRole: 'dispatcher',
+                  driverName: driverName,
+                  employeeId: employeeId,
+                  routeNumber: routeNumber,
+                  driverEmail: driverEmail,
+                  reason: reason,
+                  emptyMessage: 'Сообщений пока нет. Напишите водителю.',
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+}
+
+class _OpenChatCard extends StatelessWidget {
+  final String title;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  const _OpenChatCard({
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(28),
+      child: Container(
+        padding: const EdgeInsets.all(20),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(28),
+          boxShadow: const [
+            BoxShadow(
+              color: Colors.black12,
+              blurRadius: 18,
+              offset: Offset(0, 7),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 62,
+              height: 62,
+              decoration: BoxDecoration(
+                color: Colors.teal.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: const Icon(
+                Icons.chat_bubble_rounded,
+                color: Colors.teal,
+                size: 32,
+              ),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 19,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    subtitle,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.grey,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: Colors.teal,
+                borderRadius: BorderRadius.circular(16),
+              ),
+              child: const Icon(
+                Icons.arrow_forward_ios_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
 
 class _HeaderCard extends StatelessWidget {
   final int totalBuses;

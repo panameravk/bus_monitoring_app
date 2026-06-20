@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "862514377163",
+    "project_id": "bus-monitoring-app",
+    "storage_bucket": "bus-monitoring-app.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:862514377163:android:64e30b18e6f35bad20464e",
+        "android_client_info": {
+          "package_name": "com.example.bus_monitoring_app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD6Ct7gXucFmxbsFj81L7QuvBGURGOg3Bo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

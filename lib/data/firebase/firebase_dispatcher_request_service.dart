@@ -28,10 +28,63 @@ class FirebaseDispatcherRequestService {
       'reason': trimmedReason,
       'hasReason': trimmedReason.isNotEmpty,
       'status': 'new',
+      'chatVisible': true,
       'createdAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
     });
 
     return document.id;
+  }
+
+  bool _isActiveChat(Map<String, dynamic> data) {
+    final status = (data['status'] as String? ?? '').toLowerCase();
+    return data['chatVisible'] == true &&
+        status != 'closed' &&
+        status != 'completed' &&
+        status != 'resolved' &&
+        status != 'response_sent';
+  }
+
+  int _createdAtMilliseconds(Map<String, dynamic> data) {
+    final createdAt = data['createdAt'];
+    if (createdAt is Timestamp) {
+      return createdAt.millisecondsSinceEpoch;
+    }
+    return 0;
+  }
+
+  Map<String, dynamic>? _latestActiveRequest(
+      Iterable<QueryDocumentSnapshot<Map<String, dynamic>>> docs,
+      ) {
+    final activeRequests = docs
+        .map((doc) => <String, dynamic>{'id': doc.id, ...doc.data()})
+        .where(_isActiveChat)
+        .toList();
+
+    if (activeRequests.isEmpty) return null;
+
+    activeRequests.sort(
+          (a, b) => _createdAtMilliseconds(b).compareTo(
+        _createdAtMilliseconds(a),
+      ),
+    );
+
+    return activeRequests.first;
+  }
+
+  Stream<Map<String, dynamic>?> watchActiveDriverChat(String driverId) {
+    return _firestore
+        .collection('dispatcher_requests')
+        .where('driverId', isEqualTo: driverId)
+        .snapshots()
+        .map((snapshot) => _latestActiveRequest(snapshot.docs));
+  }
+
+  Stream<Map<String, dynamic>?> watchActiveDispatcherChat() {
+    return _firestore
+        .collection('dispatcher_requests')
+        .snapshots()
+        .map((snapshot) => _latestActiveRequest(snapshot.docs));
   }
 
   Stream<Map<String, dynamic>> watchRequestsCreatedAfter(DateTime startedAt) {
@@ -117,12 +170,14 @@ class FirebaseDispatcherRequestService {
     return _firestore.collection('dispatcher_requests').doc(requestId).update({
       'status': 'viewed',
       'viewedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
     });
   }
 
   Future<void> sendCallbackIn15Minutes(String requestId) {
     return _firestore.collection('dispatcher_requests').doc(requestId).update({
       'status': 'response_sent',
+      'chatVisible': false,
       'dispatcherAction': 'callback_15',
       'dispatcherResponseText': 'Диспетчер свяжется с вами в течение 15 минут',
       'updatedAt': FieldValue.serverTimestamp(),
@@ -132,7 +187,17 @@ class FirebaseDispatcherRequestService {
   Future<void> markContactStarted(String requestId) {
     return _firestore.collection('dispatcher_requests').doc(requestId).update({
       'status': 'in_contact',
+      'chatVisible': true,
       'dispatcherAction': 'chat_opened',
+      'updatedAt': FieldValue.serverTimestamp(),
+    });
+  }
+
+  Future<void> closeChat(String requestId) {
+    return _firestore.collection('dispatcher_requests').doc(requestId).update({
+      'status': 'closed',
+      'chatVisible': false,
+      'closedAt': FieldValue.serverTimestamp(),
       'updatedAt': FieldValue.serverTimestamp(),
     });
   }
